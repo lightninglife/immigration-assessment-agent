@@ -187,3 +187,17 @@ Local prototype, no uploaded file bytes. New endpoints:
 - `GET /v1/workspace/cases/{case_id}/reports/latest.pdf`: download PDF from latest saved assessment.
 
 `pip install -r requirements.txt` adds ReportLab for PDF generation. The PDF contains a pseudonymous applicant ID, ruleset, screening results, checklist and audit fingerprint; it excludes full profile data and reviewer notes. Report endpoints return 409 until an assessment exists. For real applicants, authentication, authorization, encryption, retention/deletion policies, access logging and independent rules verification are required.
+
+## Sprint 8: authenticated workspace (local development)
+
+**Breaking change:** All `/v1/workspace/*` endpoints require a bearer token. The `/v1/auth/login` endpoint accepts a username and password. The other screening endpoints remain stateless and unauthenticated: **do not submit real personal data to them on a public server**.
+
+1. Back up your existing `data/workspace.sqlite3` outside Git before installing.
+2. Start with an administrator (interactive password prompt; never commit passwords):
+   `python -m app.security bootstrap-admin --username admin`
+3. Run `python -m uvicorn app.main:app --reload --host 127.0.0.1`.
+4. In `/docs`, call `POST /v1/auth/login` with your username and password. Copy the returned `access_token`, click **Authorize**, and paste the token in the HTTP bearer field. Swagger then sends `Authorization: Bearer <token>` automatically.
+5. Admins can create additional users via `POST /v1/auth/users` with role `admin`, `reviewer`, or `viewer`. Reviewer accounts can create and update their own cases. Viewers may only read cases assigned to them. Admins can access all cases and assign case ownership with `PUT /v1/workspace/cases/{case_id}/owner` using a user ID.
+6. Use `POST /v1/auth/logout` to revoke the current token. Tokens expire after eight hours.
+
+Old cases are migrated in place by adding `owner_id` to the `cases` table. Existing cases have no owner initially and are visible only to administrators until assigned. Migration does not encrypt existing database content. This is **not** safe for real client PII without TLS, encrypted storage/backups, authentication rate limits, account lifecycle management, multi-tenant authorization review, retention/deletion controls, and a security assessment. Bind Uvicorn to loopback only. Protect the database file with operating-system permissions and keep it out of source control. Passwords are PBKDF2-HMAC-SHA256 with unique random salts; session tokens are stored as SHA-256 digests, not plaintext. The local test suite uses dependency overrides only in tests; the running application requires real authentication.
