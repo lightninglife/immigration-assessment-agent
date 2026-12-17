@@ -29,3 +29,6 @@ from .unified import UnifiedRequest, UnifiedAssessment, assess_all
 @app.post('/v1/assessment/all', response_model=UnifiedAssessment)
 def unified_assessment(request: UnifiedRequest):
     return assess_all(request)
+
+from .workspace import router as workspace_router
+app.include_router(workspace_router)

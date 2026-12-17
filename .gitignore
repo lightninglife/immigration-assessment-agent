@@ -5,5 +5,9 @@ __pycache__/
 .env
 .env.*
 !.env.example
-applicant_data/
+*.sqlite
 *.sqlite3
+*.sqlite3-*
+*.db
+/data/
+*.log
