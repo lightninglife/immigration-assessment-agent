@@ -10,6 +10,7 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel, Field, ConfigDict
 from .models import ApplicantProfile
 from .fsw import FSWDetails
@@ -45,6 +46,12 @@ def connection():
             id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id),
             label TEXT NOT NULL, status TEXT NOT NULL, notes TEXT NOT NULL,
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS documents (
+            id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id),
+            document_type TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL,
+            reviewer_notes TEXT NOT NULL, verified_at TEXT, created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS events (
             id INTEGER PRIMARY KEY AUTOINCREMENT, case_id TEXT NOT NULL REFERENCES cases(id),
@@ -140,6 +147,10 @@ def run_assessment(case_id: str):
         fsw = FSWDetails.model_validate_json(row['fsw_json'])
         result = assess_all(UnifiedRequest(profile=profile, fsw=fsw))
         payload = result.model_dump(mode='json')
+        # The standalone engines return response-only audits. This snapshot is persisted.
+        payload['audit']['persistence'] = 'workspace_assessment_snapshot_stored'
+        for program in payload['programs'].values():
+            program['audit']['persistence'] = 'embedded_in_workspace_assessment_snapshot'
         fingerprint = hashlib.sha256(json.dumps({'profile':profile.model_dump(mode='json'), 'fsw':fsw.model_dump(mode='json')}, sort_keys=True).encode()).hexdigest()
         assessment_id, timestamp = str(uuid4()), now()
         conn.execute('INSERT INTO assessments VALUES(?,?,?,?,?,?)',
@@ -186,3 +197,134 @@ def audit_events(case_id: str):
     with connection() as conn:
         get_case_row(conn, case_id)
         return {'items':[{'id':r['id'], 'occurred_at':r['occurred_at'], 'event_type':r['event_type'], 'details':json.loads(r['details_json'])} for r in conn.execute('SELECT * FROM events WHERE case_id=? ORDER BY id', (case_id,))]}
+
+
+# Sprint 7: document registry stores metadata only, not uploaded file bytes.
+DocumentStatus = Literal['missing', 'requested', 'submitted', 'verified', 'rejected']
+
+class DocumentInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    document_type: str = Field(min_length=1, max_length=80)
+    title: str = Field(min_length=1, max_length=200)
+    status: DocumentStatus = 'missing'
+    reviewer_notes: str = Field(default='', max_length=2000)
+
+class DocumentUpdate(DocumentInput):
+    pass
+
+def document_view(row):
+    return dict(row)
+
+@router.post('/cases/{case_id}/documents', status_code=201)
+def create_document(case_id: str, body: DocumentInput):
+    with connection() as conn:
+        get_case_row(conn, case_id)
+        doc_id, timestamp = str(uuid4()), now()
+        verified = timestamp if body.status == 'verified' else None
+        conn.execute('INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?)',
+                     (doc_id, case_id, body.document_type, body.title, body.status,
+                      body.reviewer_notes, verified, timestamp, timestamp))
+        event(conn, case_id, 'document_registered', {'document_id':doc_id, 'status':body.status})
+        return document_view(conn.execute('SELECT * FROM documents WHERE id=?',(doc_id,)).fetchone())
+
+@router.get('/cases/{case_id}/documents')
+def list_documents(case_id: str):
+    with connection() as conn:
+        get_case_row(conn, case_id)
+        return {'items':[document_view(r) for r in conn.execute(
+            'SELECT * FROM documents WHERE case_id=? ORDER BY created_at,id',(case_id,))]}
+
+@router.put('/cases/{case_id}/documents/{document_id}')
+def review_document(case_id: str, document_id: str, body: DocumentUpdate):
+    with connection() as conn:
+        get_case_row(conn, case_id)
+        old = conn.execute('SELECT * FROM documents WHERE id=? AND case_id=?',
+                           (document_id,case_id)).fetchone()
+        if old is None:
+            raise HTTPException(404,'Document not found')
+        timestamp = now()
+        verified = (old['verified_at'] or timestamp) if body.status == 'verified' else None
+        conn.execute('UPDATE documents SET document_type=?, title=?, status=?, ' +
+                     'reviewer_notes=?, verified_at=?, updated_at=? WHERE id=? AND case_id=?',
+                     (body.document_type,body.title,body.status,body.reviewer_notes,
+                      verified,timestamp,document_id,case_id))
+        event(conn,case_id,'document_reviewed',{'document_id':document_id,
+              'from_status':old['status'],'to_status':body.status})
+        return document_view(conn.execute('SELECT * FROM documents WHERE id=?',(document_id,)).fetchone())
+
+def latest_assessment(conn,case_id):
+    row=conn.execute('SELECT * FROM assessments WHERE case_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1',
+                     (case_id,)).fetchone()
+    if row is None:
+        raise HTTPException(409,'Create an assessment before generating checklist or report')
+    return row, json.loads(row['assessment_json'])
+
+@router.get('/cases/{case_id}/document-checklist')
+def document_checklist(case_id: str):
+    with connection() as conn:
+        get_case_row(conn,case_id)
+        snapshot, assessment=latest_assessment(conn,case_id)
+        docs=[dict(r) for r in conn.execute('SELECT * FROM documents WHERE case_id=?',(case_id,))]
+        items=[]
+        for requirement in assessment.get('evidence_checklist',[]):
+            # No auto-verification: evidence matching is a human task.
+            items.append({'program':requirement['program'], 'criterion':requirement['criterion'],
+                          'assessment_status':requirement['status'], 'action':requirement['action'],
+                          'verification':'professional_review_required'})
+        return {'assessment_id':snapshot['id'],'requirements':items,
+                'registered_documents':docs,
+                'notice':'Document records are not automatically mapped to or verified against assessment criteria.'}
+
+@router.get('/cases/{case_id}/reports/latest.pdf')
+def latest_report_pdf(case_id: str):
+    # No file stored on disk: generated from immutable saved assessment snapshot.
+    from io import BytesIO
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.lib.enums import TA_LEFT
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from xml.sax.saxutils import escape
+    with connection() as conn:
+        case=get_case_row(conn,case_id)
+        snapshot,assessment=latest_assessment(conn,case_id)
+        docs=[dict(r) for r in conn.execute('SELECT * FROM documents WHERE case_id=?',(case_id,))]
+        # Only a pseudonymous applicant ID, never the complete applicant profile.
+        applicant_id=case['applicant_id']
+    buf=BytesIO()
+    pdf=SimpleDocTemplate(buf, pagesize=(595,842), rightMargin=45,leftMargin=45,
+                          topMargin=48,bottomMargin=48)
+    styles=getSampleStyleSheet()
+    body=styles['BodyText']
+    story=[Paragraph('Preliminary Immigration Assessment',styles['Title']),
+           Spacer(1,14),
+           Paragraph('Applicant ID: '+escape(applicant_id),body),
+           Paragraph('Assessment ID: '+escape(snapshot['id']),body),
+           Paragraph('Assessment date: '+escape(str(assessment.get('as_of','unknown'))),body),
+           Paragraph('Ruleset: '+escape(snapshot['ruleset']),body),
+           Paragraph('Overall status: '+escape(assessment['overall_status']),body),
+           Spacer(1,14),Paragraph('Program screening',styles['Heading2'])]
+    for key,program in assessment['programs'].items():
+        story.append(Paragraph(escape(key.upper())+': '+escape(program['result']),body))
+        if key=='fsw':
+            story.append(Paragraph('Confirmed FSW points: '+str(program['confirmed_points'])+
+                                   '; maximum possible: '+str(program['maximum_possible_points']),body))
+    story += [Spacer(1,12),Paragraph('Outstanding assessment evidence',styles['Heading2'])]
+    checklist=assessment.get('evidence_checklist',[])
+    for req in checklist:
+        story.append(Paragraph(escape(req['program']+' / '+req['criterion']+': '+req['action']),body))
+        story.append(Spacer(1,5))
+    story += [Spacer(1,12),Paragraph('Registered document review',styles['Heading2'])]
+    if not docs:
+        story.append(Paragraph('No document metadata registered.',body))
+    for d in docs:
+        story.append(Paragraph(escape(d['document_type']+' - '+d['title']+' ['+d['status']+']'),body))
+    story += [Spacer(1,14),Paragraph('Audit and limitations',styles['Heading2']),
+              Paragraph('Input SHA-256: '+escape(snapshot['input_sha256']),body),
+              Paragraph('This report reflects a saved preliminary assessment snapshot. '
+                        'Document metadata and statuses are not proof of authenticity. '
+                        'No eligibility determination, legal opinion, CRS calculation or IRCC decision is made. '
+                        'A licensed immigration professional must verify evidence and current rules.',body)]
+    pdf.build(story)
+    return Response(content=buf.getvalue(),media_type='application/pdf',
+                    headers={'Content-Disposition':'attachment; filename="assessment-summary.pdf"',
+                             'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
