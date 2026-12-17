@@ -1,7 +1,7 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
-from .security import bearer, require_identity, require_role, LoginRequest, login, revoke, create_user
+from .security import bearer, require_identity, require_role, LoginRequest, login, revoke, create_user, connect, set_user_active, security_event
 
 router = APIRouter(prefix='/v1/auth', tags=['Authentication'])
 
@@ -35,3 +35,25 @@ def add_user(body: NewUser, identity=Depends(require_identity)):
         from fastapi import HTTPException
         raise HTTPException(409, 'Username already exists')
     return {'id':uid, 'username':body.username, 'role':body.role}
+
+class ActiveUpdate(BaseModel):
+    active: bool
+
+@router.get('/users')
+def list_users(identity=Depends(require_identity)):
+    require_role(identity, 'admin')
+    with connect() as c:
+        return {'items':[dict(r) for r in c.execute('SELECT id,username,role,active FROM users ORDER BY username')]}
+
+@router.patch('/users/{user_id}/active')
+def change_active(user_id: str, body: ActiveUpdate, identity=Depends(require_identity)):
+    require_role(identity, 'admin')
+    return set_user_active(user_id, body.active, identity['id'])
+
+@router.get('/security-events')
+def security_events(limit: int = 100, identity=Depends(require_identity)):
+    require_role(identity, 'admin')
+    if not 1 <= limit <= 500:
+        raise HTTPException(422, 'limit must be 1..500')
+    with connect() as c:
+        return {'items':[dict(r) for r in c.execute('SELECT * FROM security_events ORDER BY id DESC LIMIT ?', (limit,))]}
