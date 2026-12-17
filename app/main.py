@@ -1,0 +1,13 @@
+from fastapi import FastAPI
+from .models import ApplicantProfile, IntakeResponse
+from .intake import next_questions
+
+app = FastAPI(title='Canadian Immigration Assessment Agent', version='0.1.0', description='Prototype intake API for authorized professional review. No immigration advice or eligibility determinations.')
+
+@app.get('/health')
+def health():
+    return {'status':'ok'}
+
+@app.post('/v1/intake/next', response_model=IntakeResponse)
+def intake_next(profile: ApplicantProfile):
+    return next_questions(profile)
