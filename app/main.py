@@ -17,3 +17,9 @@ from .cec import CECAssessment, assess_cec
 @app.post('/v1/assessment/cec', response_model=CECAssessment)
 def cec_assessment(profile: ApplicantProfile):
     return assess_cec(profile)
+
+from .fsw import FSWRequest, FSWAssessment, assess_fsw
+
+@app.post('/v1/assessment/fsw', response_model=FSWAssessment)
+def fsw_assessment(request: FSWRequest):
+    return assess_fsw(request)
