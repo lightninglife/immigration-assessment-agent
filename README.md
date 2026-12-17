@@ -175,3 +175,15 @@ Copy the returned `id` (case UUID) into subsequent routes. To run and save a new
 **Security limitations:** Local development prototype only. There is no authentication, authorization, user/tenant separation, field-level encryption, retention/deletion policy, verified identity, document upload, or production audit security. Do not enter real client PII. Consent flag is only a prototype gate, not a complete privacy/compliance workflow. SQLite is local and not encrypted by the app. Prior assessment snapshots remain after case updates; production will require lawful erasure and retention policies. Do not expose the API publicly.
 
 Run tests: `python -m pytest -q`.
+
+
+## Sprint 7 — Document registry and PDF reports
+
+Local prototype, no uploaded file bytes. New endpoints:
+- `POST /v1/workspace/cases/{case_id}/documents`: register document metadata.
+- `GET /v1/workspace/cases/{case_id}/documents`: list registered documents.
+- `PUT /v1/workspace/cases/{case_id}/documents/{document_id}`: update review status and notes.
+- `GET /v1/workspace/cases/{case_id}/document-checklist`: evidence needs from latest saved assessment, alongside registered document metadata. No automatic matching or verification.
+- `GET /v1/workspace/cases/{case_id}/reports/latest.pdf`: download PDF from latest saved assessment.
+
+`pip install -r requirements.txt` adds ReportLab for PDF generation. The PDF contains a pseudonymous applicant ID, ruleset, screening results, checklist and audit fingerprint; it excludes full profile data and reviewer notes. Report endpoints return 409 until an assessment exists. For real applicants, authentication, authorization, encryption, retention/deletion policies, access logging and independent rules verification are required.
