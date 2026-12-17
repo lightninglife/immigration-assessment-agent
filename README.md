@@ -44,4 +44,25 @@ The response contains missing questions and conditional ECA follow-up.
 3. Add validated program-specific intake branching and official-source provenance.
 4. Implement deterministic, versioned rules with golden-case tests.
 5. Add LLM-assisted explanations behind professional review gates.
-# immigration-assessment-agent
+
+## Sprint 2: richer applicant intake
+
+The original `POST /v1/intake/next` endpoint remains compatible with existing payloads.
+New optional fields include `date_of_birth`, `dependants_count`, `education_credentials`,
+`current_permit_expiry`, `immigration_history`, and `canadian_connections`.
+
+For list fields, `*_status` distinguishes `unknown` (not yet answered), `none`
+(explicitly confirmed no records), and `provided` (one or more records). Legacy
+nonempty lists with default `unknown` are still accepted for compatibility.
+
+**Caution:** This is an intake prototype, not an eligibility calculator or a
+production consent/privacy system. Numeric language score bounds are only
+basic input sanity checks, not official test validation or CLB/NCLC conversion.
+Do not enter real client data. All eligibility decisions require up-to-date,
+versioned official rules and qualified professional review.
+
+Run tests from the project root:
+
+```bash
+python -m pytest -q
+```

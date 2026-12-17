@@ -27,7 +27,7 @@ def test_conditional_eca():
     assert 'eca_completed' not in {q.id for q in next_questions(p).questions}
 
 def test_complete_profile_ready_for_review():
-    p=ApplicantProfile(applicant_id='demo', consent_to_process=True, age=29,country_of_citizenship='India',country_of_residence='Canada',marital_status='single',highest_education='bachelors',education_country='India',eca_completed=True,current_canadian_status='worker',canadian_work_experience_years=1,language_tests=[LanguageTest(test_type='IELTS_GENERAL',test_date=date(2026,5,1),listening=8,reading=7,writing=7,speaking=7)],work_experience=[WorkExperience(country='Canada',job_title='Software engineer',years=1,paid=True)])
+    p=ApplicantProfile(applicant_id='demo', consent_to_process=True, age=29,country_of_citizenship='India',country_of_residence='Canada',marital_status='single',highest_education='bachelors',education_country='India',eca_completed=True,current_canadian_status='worker',current_permit_expiry=date(2027,5,1),dependants_count=0,immigration_history_status='none',canadian_work_experience_years=1,language_tests=[LanguageTest(test_type='IELTS_GENERAL',test_date=date(2026,5,1),listening=8,reading=7,writing=7,speaking=7)],work_experience=[WorkExperience(country='Canada',job_title='Software engineer',years=1,paid=True)])
     assert next_questions(p).completion_state=='ready_for_review'
 
 def test_reject_invalid_age_and_unknown_fields():
