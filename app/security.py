@@ -22,6 +22,8 @@ def path():
 
 def init(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, salt TEXT NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1)''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS security_events (id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at TEXT NOT NULL, actor_id TEXT, event_type TEXT NOT NULL, target_id TEXT, details TEXT NOT NULL DEFAULT '')''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS case_grants (case_id TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id), PRIMARY KEY(case_id,user_id))''')
     conn.execute('''CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires_at TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)''')
 
 def connect():
@@ -53,6 +55,28 @@ class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=1)
 
+def security_event(conn, kind, actor=None, target=None, details=''):
+    conn.execute('INSERT INTO security_events(occurred_at,actor_id,event_type,target_id,details) VALUES(?,?,?,?,?)',
+                 (utcnow().isoformat(), actor, kind, target, details))
+
+def set_user_active(user_id, active, actor):
+    with connect() as c:
+        user = c.execute('SELECT id,role,active FROM users WHERE id=?', (user_id,)).fetchone()
+        if not user:
+            raise HTTPException(404, 'User not found')
+        if not active and user_id == actor:
+            raise HTTPException(409, 'Cannot disable own account')
+        if not active and user['role'] == 'admin' and user['active']:
+            count = c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1").fetchone()[0]
+            if count <= 1:
+                raise HTTPException(409, 'Cannot disable last active administrator')
+        c.execute('UPDATE users SET active=? WHERE id=?', (int(active),user_id))
+        if not active:
+            c.execute('UPDATE sessions SET revoked=1 WHERE user_id=?', (user_id,))
+        security_event(c, 'user_enabled' if active else 'user_disabled', actor, user_id)
+        c.commit()
+        return {'id':user_id,'active':active}
+
 def login(body: LoginRequest):
     with connect() as c:
         u = c.execute('SELECT * FROM users WHERE username=?', (body.username,)).fetchone()
@@ -61,10 +85,13 @@ def login(body: LoginRequest):
         expected = u['password_hash'] if u else '00' * 32
         ok = hmac.compare_digest(password_hash(body.password, salt), expected)
         if not u or not u['active'] or not ok:
+            security_event(c, 'login_failed', None, None)
+            c.commit()
             raise HTTPException(401, 'Invalid credentials', headers={'WWW-Authenticate':'Bearer'})
         token = secrets.token_urlsafe(48)
         expiry = utcnow() + timedelta(hours=8)
         c.execute('INSERT INTO sessions VALUES(?,?,?,0)', (hashlib.sha256(token.encode()).hexdigest(), u['id'], expiry.isoformat()))
+        security_event(c, 'login_succeeded', u['id'], u['id'])
         c.commit()
         return {'access_token':token, 'token_type':'bearer', 'expires_at':expiry.isoformat()}
 
@@ -86,6 +113,7 @@ def revoke(credentials):
     digest = hashlib.sha256(credentials.credentials.encode()).hexdigest()
     with connect() as c:
         c.execute('UPDATE sessions SET revoked=1 WHERE token_hash=?', (digest,))
+        security_event(c, 'logout', None, None)
         c.commit()
 
 def cli():

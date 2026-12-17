@@ -201,3 +201,18 @@ Local prototype, no uploaded file bytes. New endpoints:
 6. Use `POST /v1/auth/logout` to revoke the current token. Tokens expire after eight hours.
 
 Old cases are migrated in place by adding `owner_id` to the `cases` table. Existing cases have no owner initially and are visible only to administrators until assigned. Migration does not encrypt existing database content. This is **not** safe for real client PII without TLS, encrypted storage/backups, authentication rate limits, account lifecycle management, multi-tenant authorization review, retention/deletion controls, and a security assessment. Bind Uvicorn to loopback only. Protect the database file with operating-system permissions and keep it out of source control. Passwords are PBKDF2-HMAC-SHA256 with unique random salts; session tokens are stored as SHA-256 digests, not plaintext. The local test suite uses dependency overrides only in tests; the running application requires real authentication.
+
+
+## Sprint 9 — Multi-user case access (local prototype)
+
+New administrator-only endpoints:
+- `GET /v1/auth/users` lists users without password material.
+- `PATCH /v1/auth/users/{user_id}/active` enables or disables an account; disabling revokes all sessions. Cannot disable your own account or the final active administrator.
+- `GET /v1/auth/security-events` shows security event metadata, not tokens or passwords.
+- `PUT /v1/workspace/cases/{case_id}/owner` reassigns ownership to an active user.
+- `POST /v1/workspace/cases/{case_id}/grants` with `{"user_id":"..."}` grants explicit **read-only** access to a case.
+- `DELETE /v1/workspace/cases/{case_id}/grants/{user_id}` removes a grant.
+
+A case grant allows reading case details, documents, evidence, assessments, checklist, and reports. It never grants write permission. Only an administrator or the case owner can modify a case. Nonexistent or inaccessible cases return 404. Existing database schema is migrated in place; back up the SQLite file before upgrading.
+
+**Prototype warning:** Authentication is not sufficient for real client data. No tenant isolation, encryption at rest, MFA, login throttling, production-grade logging, immutable audit log, or secure deployment has been independently verified. Use fictional records only, bind Uvicorn to `127.0.0.1`, and do not expose Swagger publicly. Security event metadata is stored locally and is not tamper-proof.

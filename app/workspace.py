@@ -10,7 +10,7 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Depends
-from .security import require_identity, require_role
+from .security import require_identity, require_role, security_event
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ConfigDict
 from .models import ApplicantProfile
@@ -104,7 +104,14 @@ def get_case_row(conn, case_id, identity=None):
     if row is None:
         raise HTTPException(404, 'Case not found')
     if identity is not None and identity['role'] != 'admin' and row['owner_id'] != identity['id']:
-        raise HTTPException(404, 'Case not found')
+        grant = conn.execute('SELECT 1 FROM case_grants WHERE case_id=? AND user_id=?', (case_id, identity['id'])).fetchone()
+        if not grant:
+            # Write the denial in a separate transaction so the request rollback cannot erase it.
+            from .security import connect as security_connect
+            with security_connect() as audit_conn:
+                security_event(audit_conn, 'case_access_denied', identity['id'], case_id)
+                audit_conn.commit()
+            raise HTTPException(404, 'Case not found')
     return row
 
 def case_view(row):
@@ -128,7 +135,7 @@ def create_case(body: CaseInput, identity=Depends(require_identity)):
 @router.get('/cases')
 def list_cases(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), identity=Depends(require_identity)):
     with connection() as conn:
-        rows = conn.execute("SELECT id, applicant_id, version, created_at, updated_at FROM cases WHERE (? = 'admin' OR owner_id=?) ORDER BY created_at DESC, id LIMIT ? OFFSET ?", (identity['role'],identity['id'],limit,offset)).fetchall()
+        rows = conn.execute("SELECT id, applicant_id, version, created_at, updated_at FROM cases WHERE (? = 'admin' OR owner_id=? OR EXISTS (SELECT 1 FROM case_grants g WHERE g.case_id=cases.id AND g.user_id=?)) ORDER BY created_at DESC, id LIMIT ? OFFSET ?", (identity['role'],identity['id'],identity['id'],limit,offset)).fetchall()
         return {'items':[dict(r) for r in rows], 'limit':limit, 'offset':offset}
 
 @router.get('/cases/{case_id}')
@@ -142,6 +149,8 @@ def update_case(case_id: str, body: CaseUpdate, identity=Depends(require_identit
     require_consent(body.profile)
     with connection() as conn:
         old = get_case_row(conn, case_id, identity)
+        if identity['role'] != 'admin' and conn.execute('SELECT owner_id FROM cases WHERE id=?',(case_id,)).fetchone()['owner_id'] != identity['id']:
+            raise HTTPException(403, 'Only case owner can modify')
         if body.expected_version != old['version']:
             raise HTTPException(409, 'Stale version: refresh case before updating')
         version = old['version'] + 1
@@ -155,6 +164,8 @@ def run_assessment(case_id: str, identity=Depends(require_identity)):
     require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
         row = get_case_row(conn, case_id, identity)
+        if identity['role'] != 'admin' and conn.execute('SELECT owner_id FROM cases WHERE id=?',(case_id,)).fetchone()['owner_id'] != identity['id']:
+            raise HTTPException(403, 'Only case owner can modify')
         profile = ApplicantProfile.model_validate_json(row['profile_json'])
         require_consent(profile)
         fsw = FSWDetails.model_validate_json(row['fsw_json'])
@@ -183,6 +194,8 @@ def add_evidence(case_id: str, body: EvidenceInput, identity=Depends(require_ide
     require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
         get_case_row(conn, case_id, identity)
+        if identity['role'] != 'admin' and conn.execute('SELECT owner_id FROM cases WHERE id=?',(case_id,)).fetchone()['owner_id'] != identity['id']:
+            raise HTTPException(403, 'Only case owner can modify')
         evidence_id, timestamp = str(uuid4()), now()
         conn.execute('INSERT INTO evidence VALUES(?,?,?,?,?,?,?)', (evidence_id, case_id, body.label, body.status, body.notes, timestamp, timestamp))
         event(conn, case_id, 'evidence_added', {'evidence_id':evidence_id, 'status':body.status})
@@ -199,6 +212,8 @@ def update_evidence(case_id: str, evidence_id: str, body: EvidenceUpdate, identi
     require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
         get_case_row(conn, case_id, identity)
+        if identity['role'] != 'admin' and conn.execute('SELECT owner_id FROM cases WHERE id=?',(case_id,)).fetchone()['owner_id'] != identity['id']:
+            raise HTTPException(403, 'Only case owner can modify')
         old = conn.execute('SELECT * FROM evidence WHERE id=? AND case_id=?', (evidence_id, case_id)).fetchone()
         if old is None:
             raise HTTPException(404, 'Evidence not found')
@@ -235,6 +250,8 @@ def create_document(case_id: str, body: DocumentInput, identity=Depends(require_
     require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
         get_case_row(conn, case_id, identity)
+        if identity['role'] != 'admin' and conn.execute('SELECT owner_id FROM cases WHERE id=?',(case_id,)).fetchone()['owner_id'] != identity['id']:
+            raise HTTPException(403, 'Only case owner can modify')
         doc_id, timestamp = str(uuid4()), now()
         verified = timestamp if body.status == 'verified' else None
         conn.execute('INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?)',
@@ -255,6 +272,8 @@ def review_document(case_id: str, document_id: str, body: DocumentUpdate, identi
     require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
         get_case_row(conn, case_id, identity)
+        if identity['role'] != 'admin' and conn.execute('SELECT owner_id FROM cases WHERE id=?',(case_id,)).fetchone()['owner_id'] != identity['id']:
+            raise HTTPException(403, 'Only case owner can modify')
         old = conn.execute('SELECT * FROM documents WHERE id=? AND case_id=?',
                            (document_id,case_id)).fetchone()
         if old is None:
@@ -359,4 +378,31 @@ def assign_case(case_id: str, body: CaseAssignment, identity=Depends(require_ide
             raise HTTPException(404, 'User not found')
         conn.execute('UPDATE cases SET owner_id=? WHERE id=?', (body.owner_id, case_id))
         event(conn, case_id, 'case_reassigned', {'actor_id':identity['id'], 'owner_id':body.owner_id})
+        security_event(conn, 'case_reassigned', identity['id'], case_id)
         return {'case_id':case_id, 'owner_id':body.owner_id}
+
+class CaseGrant(BaseModel):
+    user_id: str = Field(min_length=1)
+
+@router.post('/cases/{case_id}/grants', status_code=201)
+def grant_case_access(case_id: str, body: CaseGrant, identity=Depends(require_identity)):
+    require_role(identity, 'admin')
+    with connection() as conn:
+        get_case_row(conn, case_id, identity)
+        user=conn.execute('SELECT id FROM users WHERE id=? AND active=1',(body.user_id,)).fetchone()
+        if not user:
+            raise HTTPException(404, 'Active user not found')
+        conn.execute('INSERT OR IGNORE INTO case_grants(case_id,user_id) VALUES(?,?)',(case_id,body.user_id))
+        event(conn,case_id,'access_granted',{'actor_id':identity['id'],'user_id':body.user_id})
+        security_event(conn,'case_access_granted',identity['id'],case_id)
+        return {'case_id':case_id,'user_id':body.user_id,'access':'read_only'}
+
+@router.delete('/cases/{case_id}/grants/{user_id}')
+def revoke_case_access(case_id: str, user_id: str, identity=Depends(require_identity)):
+    require_role(identity,'admin')
+    with connection() as conn:
+        get_case_row(conn,case_id,identity)
+        conn.execute('DELETE FROM case_grants WHERE case_id=? AND user_id=?',(case_id,user_id))
+        event(conn,case_id,'access_revoked',{'actor_id':identity['id'],'user_id':user_id})
+        security_event(conn,'case_access_revoked',identity['id'],case_id)
+        return {'status':'revoked'}
