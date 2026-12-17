@@ -100,3 +100,31 @@ Official source references:
 - https://www.canada.ca/en/immigration-refugees-citizenship/services/immigrate-canada/express-entry/who-can-apply/canadian-experience-class.html
 - https://www.canada.ca/en/immigration-refugees-citizenship/services/immigrate-canada/express-entry/documents/language-test.html
 - https://www.canada.ca/en/immigration-refugees-citizenship/services/immigrate-canada/find-national-occupation-code.html
+
+## Sprint 4: Federal Skilled Worker (FSW) preliminary assessment
+
+`POST /v1/assessment/fsw` accepts `{"profile": <ApplicantProfile>, "fsw": <FSWDetails>}`.
+It returns minimum requirement findings, six selection factors, confirmed points,
+maximum possible points and an auditable ruleset. The FSW **67/100 selection grid
+is not the Express Entry CRS**. Unverified factor scores remain `null`; the
+maximum possible is an uncertainty bound, not an estimated score.
+
+Example minimal request:
+
+```json
+{"profile":{"applicant_id":"fictional","consent_to_process":true,"age":29,"intends_to_live_outside_quebec":true},"fsw":{}}
+```
+
+The new `fsw` evidence object includes reviewed primary occupation, continuous
+work, education equivalence, official language benchmarks, job offer, adaptability
+and proof of funds/exemption. The API does not independently authenticate
+reviewed flags. Work continuity, NOC duties, ECA validity, second-language tests,
+job offer, adaptability, settlement funds and admissibility require professional
+review and official documentary verification. No real applicant information
+should be entered until privacy and security controls are implemented.
+
+Ruleset: `FSW-screen-2026-12-17-v1`. Official IRCC reference:
+https://www.canada.ca/en/immigration-refugees-citizenship/services/immigrate-canada/express-entry/who-can-apply/federal-skilled-workers.html
+
+Run `python -m pytest -q` (57 tests as packaged). This is a screening prototype,
+not a production immigration determination or legal advice.
