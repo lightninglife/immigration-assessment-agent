@@ -1,7 +1,9 @@
 import pytest
 from fastapi.testclient import TestClient
 from app.main import app
+from app.security import require_identity
 
+app.dependency_overrides[require_identity] = lambda: {'id':'test-admin','username':'test','role':'admin'}
 client = TestClient(app)
 
 @pytest.fixture(autouse=True)

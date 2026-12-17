@@ -1,0 +1,104 @@
+"""Local prototype authentication. TLS, backups and independent review required for production."""
+import argparse
+import hashlib
+import hmac
+import os
+import secrets
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from fastapi import Depends, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
+
+bearer = HTTPBearer(auto_error=False)
+ROLES = {'admin', 'reviewer', 'viewer'}
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+def path():
+    return Path(os.environ.get('IMMIGRATION_DB_PATH', 'data/workspace.sqlite3'))
+
+def init(conn):
+    conn.execute('''CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, salt TEXT NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1)''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires_at TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)''')
+
+def connect():
+    p = path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(p, timeout=10)
+    c.row_factory = sqlite3.Row
+    c.execute('PRAGMA foreign_keys=ON')
+    init(c)
+    return c
+
+def password_hash(password, salt):
+    return hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), 600_000).hex()
+
+def create_user(username, password, role='reviewer', *, bootstrap=False):
+    if role not in ROLES or len(password) < 14 or len(password) > 1024 or not username or len(username) > 80:
+        raise ValueError('Valid username, role and password of at least 14 characters required')
+    from uuid import uuid4
+    with connect() as c:
+        if bootstrap and c.execute('SELECT 1 FROM users LIMIT 1').fetchone():
+            raise ValueError('Bootstrap allowed only when no users exist')
+        salt = secrets.token_hex(16)
+        uid = str(uuid4())
+        c.execute('INSERT INTO users(id,username,salt,password_hash,role) VALUES(?,?,?,?,?)', (uid, username, salt, password_hash(password, salt), role))
+        c.commit()
+        return uid
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=1)
+
+def login(body: LoginRequest):
+    with connect() as c:
+        u = c.execute('SELECT * FROM users WHERE username=?', (body.username,)).fetchone()
+        # Always perform expensive verification to reduce account enumeration timing.
+        salt = u['salt'] if u else '00' * 16
+        expected = u['password_hash'] if u else '00' * 32
+        ok = hmac.compare_digest(password_hash(body.password, salt), expected)
+        if not u or not u['active'] or not ok:
+            raise HTTPException(401, 'Invalid credentials', headers={'WWW-Authenticate':'Bearer'})
+        token = secrets.token_urlsafe(48)
+        expiry = utcnow() + timedelta(hours=8)
+        c.execute('INSERT INTO sessions VALUES(?,?,?,0)', (hashlib.sha256(token.encode()).hexdigest(), u['id'], expiry.isoformat()))
+        c.commit()
+        return {'access_token':token, 'token_type':'bearer', 'expires_at':expiry.isoformat()}
+
+def require_identity(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+    if not credentials or credentials.scheme.lower() != 'bearer':
+        raise HTTPException(401, 'Authentication required', headers={'WWW-Authenticate':'Bearer'})
+    digest = hashlib.sha256(credentials.credentials.encode()).hexdigest()
+    with connect() as c:
+        row = c.execute('''SELECT u.id,u.username,u.role,u.active,s.expires_at,s.revoked FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?''', (digest,)).fetchone()
+    if not row or not row['active'] or row['revoked'] or datetime.fromisoformat(row['expires_at']) <= utcnow():
+        raise HTTPException(401, 'Invalid or expired token', headers={'WWW-Authenticate':'Bearer'})
+    return {'id':row['id'], 'username':row['username'], 'role':row['role']}
+
+def require_role(identity, *roles):
+    if identity['role'] not in roles:
+        raise HTTPException(403, 'Insufficient permissions')
+
+def revoke(credentials):
+    digest = hashlib.sha256(credentials.credentials.encode()).hexdigest()
+    with connect() as c:
+        c.execute('UPDATE sessions SET revoked=1 WHERE token_hash=?', (digest,))
+        c.commit()
+
+def cli():
+    parser = argparse.ArgumentParser(description='Create initial local administrator; password read from prompt')
+    parser.add_argument('bootstrap-admin', choices=['bootstrap-admin'])
+    parser.add_argument('--username', default='admin')
+    args = parser.parse_args()
+    import getpass
+    pw = getpass.getpass('New administrator password (14+ characters): ')
+    if pw != getpass.getpass('Confirm password: '):
+        raise SystemExit('Passwords do not match')
+    create_user(args.username, pw, 'admin', bootstrap=True)
+    print('Administrator created')
+
+if __name__ == '__main__':
+    cli()

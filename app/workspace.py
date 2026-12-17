@@ -9,14 +9,15 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Depends
+from .security import require_identity, require_role
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ConfigDict
 from .models import ApplicantProfile
 from .fsw import FSWDetails
 from .unified import UnifiedRequest, assess_all
 
-router = APIRouter(prefix='/v1/workspace', tags=['Professional workspace (local prototype)'])
+router = APIRouter(prefix='/v1/workspace', tags=['Professional workspace (authenticated prototype)'], dependencies=[Depends(require_identity)])
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -31,6 +32,8 @@ def connection():
     conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA foreign_keys=ON')
+    from .security import init as init_auth
+    init_auth(conn)
     conn.executescript('''
         CREATE TABLE IF NOT EXISTS cases (
             id TEXT PRIMARY KEY, applicant_id TEXT NOT NULL, profile_json TEXT NOT NULL,
@@ -58,6 +61,10 @@ def connection():
             occurred_at TEXT NOT NULL, event_type TEXT NOT NULL, details_json TEXT NOT NULL
         );
     ''')
+    # Add owner to legacy SQLite cases without deleting existing records.
+    columns = {r[1] for r in conn.execute('PRAGMA table_info(cases)')}
+    if 'owner_id' not in columns:
+        conn.execute('ALTER TABLE cases ADD COLUMN owner_id TEXT')
     try:
         yield conn
         conn.commit()
@@ -92,9 +99,11 @@ def event(conn, case_id, kind, details):
     conn.execute('INSERT INTO events(case_id,occurred_at,event_type,details_json) VALUES(?,?,?,?)',
                  (case_id, now(), kind, json.dumps(details, sort_keys=True)))
 
-def get_case_row(conn, case_id):
+def get_case_row(conn, case_id, identity=None):
     row = conn.execute('SELECT * FROM cases WHERE id=?', (case_id,)).fetchone()
     if row is None:
+        raise HTTPException(404, 'Case not found')
+    if identity is not None and identity['role'] != 'admin' and row['owner_id'] != identity['id']:
         raise HTTPException(404, 'Case not found')
     return row
 
@@ -104,44 +113,48 @@ def case_view(row):
             'fsw':json.loads(row['fsw_json'])}
 
 @router.post('/cases', status_code=201)
-def create_case(body: CaseInput):
+def create_case(body: CaseInput, identity=Depends(require_identity)):
+    require_role(identity, 'admin', 'reviewer')
     require_consent(body.profile)
     case_id, timestamp = str(uuid4()), now()
     with connection() as conn:
-        conn.execute('INSERT INTO cases VALUES(?,?,?,?,?,?,?)',
+        conn.execute('INSERT INTO cases(id,applicant_id,profile_json,fsw_json,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
                      (case_id, body.profile.applicant_id, body.profile.model_dump_json(),
                       body.fsw.model_dump_json(), 1, timestamp, timestamp))
-        event(conn, case_id, 'case_created', {'version':1})
-        return case_view(get_case_row(conn, case_id))
+        conn.execute('UPDATE cases SET owner_id=? WHERE id=?', (identity['id'],case_id))
+        event(conn, case_id, 'case_created', {'version':1, 'actor_id':identity['id']})
+        return case_view(get_case_row(conn, case_id, identity))
 
 @router.get('/cases')
-def list_cases(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
+def list_cases(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), identity=Depends(require_identity)):
     with connection() as conn:
-        rows = conn.execute('SELECT id, applicant_id, version, created_at, updated_at FROM cases ORDER BY created_at DESC, id LIMIT ? OFFSET ?', (limit, offset)).fetchall()
+        rows = conn.execute("SELECT id, applicant_id, version, created_at, updated_at FROM cases WHERE (? = 'admin' OR owner_id=?) ORDER BY created_at DESC, id LIMIT ? OFFSET ?", (identity['role'],identity['id'],limit,offset)).fetchall()
         return {'items':[dict(r) for r in rows], 'limit':limit, 'offset':offset}
 
 @router.get('/cases/{case_id}')
-def read_case(case_id: str):
+def read_case(case_id: str, identity=Depends(require_identity)):
     with connection() as conn:
-        return case_view(get_case_row(conn, case_id))
+        return case_view(get_case_row(conn, case_id, identity))
 
 @router.put('/cases/{case_id}')
-def update_case(case_id: str, body: CaseUpdate):
+def update_case(case_id: str, body: CaseUpdate, identity=Depends(require_identity)):
+    require_role(identity, 'admin', 'reviewer')
     require_consent(body.profile)
     with connection() as conn:
-        old = get_case_row(conn, case_id)
+        old = get_case_row(conn, case_id, identity)
         if body.expected_version != old['version']:
             raise HTTPException(409, 'Stale version: refresh case before updating')
         version = old['version'] + 1
         conn.execute('UPDATE cases SET applicant_id=?, profile_json=?, fsw_json=?, version=?, updated_at=? WHERE id=?',
                      (body.profile.applicant_id, body.profile.model_dump_json(), body.fsw.model_dump_json(), version, now(), case_id))
         event(conn, case_id, 'case_updated', {'from_version':old['version'], 'to_version':version})
-        return case_view(get_case_row(conn, case_id))
+        return case_view(get_case_row(conn, case_id, identity))
 
 @router.post('/cases/{case_id}/assessments', status_code=201)
-def run_assessment(case_id: str):
+def run_assessment(case_id: str, identity=Depends(require_identity)):
+    require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
-        row = get_case_row(conn, case_id)
+        row = get_case_row(conn, case_id, identity)
         profile = ApplicantProfile.model_validate_json(row['profile_json'])
         require_consent(profile)
         fsw = FSWDetails.model_validate_json(row['fsw_json'])
@@ -159,31 +172,33 @@ def run_assessment(case_id: str):
         return {'id':assessment_id, 'case_id':case_id, 'case_version':row['version'], 'created_at':timestamp, 'input_sha256':fingerprint, 'assessment':payload}
 
 @router.get('/cases/{case_id}/assessments')
-def assessment_history(case_id: str):
+def assessment_history(case_id: str, identity=Depends(require_identity)):
     with connection() as conn:
-        get_case_row(conn, case_id)
+        get_case_row(conn, case_id, identity)
         rows = conn.execute('SELECT id, created_at, ruleset, input_sha256, assessment_json FROM assessments WHERE case_id=? ORDER BY created_at DESC, rowid DESC', (case_id,)).fetchall()
         return {'items':[{'id':r['id'], 'created_at':r['created_at'], 'ruleset':r['ruleset'], 'input_sha256':r['input_sha256'], 'assessment':json.loads(r['assessment_json'])} for r in rows]}
 
 @router.post('/cases/{case_id}/evidence', status_code=201)
-def add_evidence(case_id: str, body: EvidenceInput):
+def add_evidence(case_id: str, body: EvidenceInput, identity=Depends(require_identity)):
+    require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
-        get_case_row(conn, case_id)
+        get_case_row(conn, case_id, identity)
         evidence_id, timestamp = str(uuid4()), now()
         conn.execute('INSERT INTO evidence VALUES(?,?,?,?,?,?,?)', (evidence_id, case_id, body.label, body.status, body.notes, timestamp, timestamp))
         event(conn, case_id, 'evidence_added', {'evidence_id':evidence_id, 'status':body.status})
         return {'id':evidence_id, 'case_id':case_id, **body.model_dump(), 'created_at':timestamp, 'updated_at':timestamp}
 
 @router.get('/cases/{case_id}/evidence')
-def list_evidence(case_id: str):
+def list_evidence(case_id: str, identity=Depends(require_identity)):
     with connection() as conn:
-        get_case_row(conn, case_id)
+        get_case_row(conn, case_id, identity)
         return {'items':[dict(r) for r in conn.execute('SELECT * FROM evidence WHERE case_id=? ORDER BY created_at, id', (case_id,))]}
 
 @router.put('/cases/{case_id}/evidence/{evidence_id}')
-def update_evidence(case_id: str, evidence_id: str, body: EvidenceUpdate):
+def update_evidence(case_id: str, evidence_id: str, body: EvidenceUpdate, identity=Depends(require_identity)):
+    require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
-        get_case_row(conn, case_id)
+        get_case_row(conn, case_id, identity)
         old = conn.execute('SELECT * FROM evidence WHERE id=? AND case_id=?', (evidence_id, case_id)).fetchone()
         if old is None:
             raise HTTPException(404, 'Evidence not found')
@@ -193,9 +208,9 @@ def update_evidence(case_id: str, evidence_id: str, body: EvidenceUpdate):
         return dict(conn.execute('SELECT * FROM evidence WHERE id=?', (evidence_id,)).fetchone())
 
 @router.get('/cases/{case_id}/audit')
-def audit_events(case_id: str):
+def audit_events(case_id: str, identity=Depends(require_identity)):
     with connection() as conn:
-        get_case_row(conn, case_id)
+        get_case_row(conn, case_id, identity)
         return {'items':[{'id':r['id'], 'occurred_at':r['occurred_at'], 'event_type':r['event_type'], 'details':json.loads(r['details_json'])} for r in conn.execute('SELECT * FROM events WHERE case_id=? ORDER BY id', (case_id,))]}
 
 
@@ -216,9 +231,10 @@ def document_view(row):
     return dict(row)
 
 @router.post('/cases/{case_id}/documents', status_code=201)
-def create_document(case_id: str, body: DocumentInput):
+def create_document(case_id: str, body: DocumentInput, identity=Depends(require_identity)):
+    require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
-        get_case_row(conn, case_id)
+        get_case_row(conn, case_id, identity)
         doc_id, timestamp = str(uuid4()), now()
         verified = timestamp if body.status == 'verified' else None
         conn.execute('INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?)',
@@ -228,16 +244,17 @@ def create_document(case_id: str, body: DocumentInput):
         return document_view(conn.execute('SELECT * FROM documents WHERE id=?',(doc_id,)).fetchone())
 
 @router.get('/cases/{case_id}/documents')
-def list_documents(case_id: str):
+def list_documents(case_id: str, identity=Depends(require_identity)):
     with connection() as conn:
-        get_case_row(conn, case_id)
+        get_case_row(conn, case_id, identity)
         return {'items':[document_view(r) for r in conn.execute(
             'SELECT * FROM documents WHERE case_id=? ORDER BY created_at,id',(case_id,))]}
 
 @router.put('/cases/{case_id}/documents/{document_id}')
-def review_document(case_id: str, document_id: str, body: DocumentUpdate):
+def review_document(case_id: str, document_id: str, body: DocumentUpdate, identity=Depends(require_identity)):
+    require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
-        get_case_row(conn, case_id)
+        get_case_row(conn, case_id, identity)
         old = conn.execute('SELECT * FROM documents WHERE id=? AND case_id=?',
                            (document_id,case_id)).fetchone()
         if old is None:
@@ -260,9 +277,9 @@ def latest_assessment(conn,case_id):
     return row, json.loads(row['assessment_json'])
 
 @router.get('/cases/{case_id}/document-checklist')
-def document_checklist(case_id: str):
+def document_checklist(case_id: str, identity=Depends(require_identity)):
     with connection() as conn:
-        get_case_row(conn,case_id)
+        get_case_row(conn,case_id,identity)
         snapshot, assessment=latest_assessment(conn,case_id)
         docs=[dict(r) for r in conn.execute('SELECT * FROM documents WHERE case_id=?',(case_id,))]
         items=[]
@@ -276,7 +293,7 @@ def document_checklist(case_id: str):
                 'notice':'Document records are not automatically mapped to or verified against assessment criteria.'}
 
 @router.get('/cases/{case_id}/reports/latest.pdf')
-def latest_report_pdf(case_id: str):
+def latest_report_pdf(case_id: str, identity=Depends(require_identity)):
     # No file stored on disk: generated from immutable saved assessment snapshot.
     from io import BytesIO
     from reportlab.lib import colors
@@ -285,7 +302,7 @@ def latest_report_pdf(case_id: str):
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
     from xml.sax.saxutils import escape
     with connection() as conn:
-        case=get_case_row(conn,case_id)
+        case=get_case_row(conn,case_id,identity)
         snapshot,assessment=latest_assessment(conn,case_id)
         docs=[dict(r) for r in conn.execute('SELECT * FROM documents WHERE case_id=?',(case_id,))]
         # Only a pseudonymous applicant ID, never the complete applicant profile.
@@ -328,3 +345,18 @@ def latest_report_pdf(case_id: str):
     return Response(content=buf.getvalue(),media_type='application/pdf',
                     headers={'Content-Disposition':'attachment; filename="assessment-summary.pdf"',
                              'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+
+class CaseAssignment(BaseModel):
+    owner_id: str = Field(min_length=1)
+
+@router.put('/cases/{case_id}/owner')
+def assign_case(case_id: str, body: CaseAssignment, identity=Depends(require_identity)):
+    require_role(identity, 'admin')
+    with connection() as conn:
+        get_case_row(conn, case_id, identity)
+        user = conn.execute('SELECT id FROM users WHERE id=? AND active=1', (body.owner_id,)).fetchone()
+        if user is None:
+            raise HTTPException(404, 'User not found')
+        conn.execute('UPDATE cases SET owner_id=? WHERE id=?', (body.owner_id, case_id))
+        event(conn, case_id, 'case_reassigned', {'actor_id':identity['id'], 'owner_id':body.owner_id})
+        return {'case_id':case_id, 'owner_id':body.owner_id}

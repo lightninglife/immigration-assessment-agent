@@ -32,3 +32,15 @@ def unified_assessment(request: UnifiedRequest):
 
 from .workspace import router as workspace_router
 app.include_router(workspace_router)
+
+from .auth_api import router as auth_router
+app.include_router(auth_router)
+
+@app.middleware('http')
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Frame-Options'] = 'DENY'
+    return response
