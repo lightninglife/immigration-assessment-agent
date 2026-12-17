@@ -23,3 +23,9 @@ from .fsw import FSWRequest, FSWAssessment, assess_fsw
 @app.post('/v1/assessment/fsw', response_model=FSWAssessment)
 def fsw_assessment(request: FSWRequest):
     return assess_fsw(request)
+
+from .unified import UnifiedRequest, UnifiedAssessment, assess_all
+
+@app.post('/v1/assessment/all', response_model=UnifiedAssessment)
+def unified_assessment(request: UnifiedRequest):
+    return assess_all(request)

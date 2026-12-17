@@ -128,3 +128,19 @@ https://www.canada.ca/en/immigration-refugees-citizenship/services/immigrate-can
 
 Run `python -m pytest -q` (57 tests as packaged). This is a screening prototype,
 not a production immigration determination or legal advice.
+
+## Sprint 5: unified assessment
+
+`POST /v1/assessment/all` accepts a single applicant profile, optional FSW-specific reviewed details, and optional `as_of` date. It returns both independent CEC and FSW screens, a consolidated list of unresolved/failed criteria and unreviewed FSW selection factors, program ruleset identifiers and a response-only audit summary.
+
+Example request:
+
+```json
+{
+  "profile": {"applicant_id": "fictional-001", "consent_to_process": true},
+  "fsw": {},
+  "as_of": "2026-12-17"
+}
+```
+
+The unified endpoint **does not** introduce a new eligibility determination, calculate CRS, or recommend a particular pathway. A `potential_pathway_identified` status means at least one underlying preliminary engine returned `potentially_eligible`; it is not a guarantee of immigration eligibility or invitation. The evidence checklist contains both missing and failed checks; failed requirements cannot be resolved merely by supplying documents. No application data is persisted by the endpoint. Do not send real client information to a prototype without appropriate privacy and security controls.
