@@ -144,3 +144,34 @@ Example request:
 ```
 
 The unified endpoint **does not** introduce a new eligibility determination, calculate CRS, or recommend a particular pathway. A `potential_pathway_identified` status means at least one underlying preliminary engine returned `potentially_eligible`; it is not a guarantee of immigration eligibility or invitation. The evidence checklist contains both missing and failed checks; failed requirements cannot be resolved merely by supplying documents. No application data is persisted by the endpoint. Do not send real client information to a prototype without appropriate privacy and security controls.
+
+## Sprint 6 — Local professional workspace
+
+The workspace provides local SQLite persistence and an API under `/v1/workspace`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/v1/workspace/cases` | Create case (requires consent) |
+| GET | `/v1/workspace/cases` | List case summaries (paginated) |
+| GET | `/v1/workspace/cases/{case_id}` | Retrieve case |
+| PUT | `/v1/workspace/cases/{case_id}` | Update with `expected_version` |
+| POST | `/v1/workspace/cases/{case_id}/assessments` | Run and save unified assessment |
+| GET | `/v1/workspace/cases/{case_id}/assessments` | Assessment history |
+| POST | `/v1/workspace/cases/{case_id}/evidence` | Create evidence item |
+| GET | `/v1/workspace/cases/{case_id}/evidence` | List evidence |
+| PUT | `/v1/workspace/cases/{case_id}/evidence/{evidence_id}` | Update evidence status |
+| GET | `/v1/workspace/cases/{case_id}/audit` | Read audit events |
+
+By default the database is `data/workspace.sqlite3` relative to the working directory. Override with `IMMIGRATION_DB_PATH=/path/to/local.sqlite3`. The database and local secrets are excluded by `.gitignore`. Do not commit the database.
+
+Example case creation (Swagger `/docs`):
+
+```json
+{"profile":{"applicant_id":"fictional-001","consent_to_process":true},"fsw":{}}
+```
+
+Copy the returned `id` (case UUID) into subsequent routes. To run and save a new assessment, call `POST /v1/workspace/cases/{case_id}/assessments`. Use `GET .../assessments` for immutable result snapshots. The audit log stores event metadata but not full applicant profiles; assessment snapshots do contain applicant screening results.
+
+**Security limitations:** Local development prototype only. There is no authentication, authorization, user/tenant separation, field-level encryption, retention/deletion policy, verified identity, document upload, or production audit security. Do not enter real client PII. Consent flag is only a prototype gate, not a complete privacy/compliance workflow. SQLite is local and not encrypted by the app. Prior assessment snapshots remain after case updates; production will require lawful erasure and retention policies. Do not expose the API publicly.
+
+Run tests: `python -m pytest -q`.
