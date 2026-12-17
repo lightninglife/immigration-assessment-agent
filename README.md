@@ -66,3 +66,37 @@ Run tests from the project root:
 ```bash
 python -m pytest -q
 ```
+
+
+## Sprint 3 — Conservative CEC preliminary screen
+
+`POST /v1/assessment/cec` accepts the existing ApplicantProfile and returns versioned findings.
+The engine is deliberately conservative: it can screen **one fully documented Canadian job**
+against the 12-month / 1,560-hour threshold (30 hours/week cap) and approved English
+language-test thresholds. It does **not** combine multiple jobs, handle French test
+conversion, resolve exemptions, establish admissibility, or make legal determinations.
+An inconclusive case returns `insufficient_information` for professional review.
+`potentially_eligible` is a preliminary screening result, **not a confirmation of eligibility**.
+
+For an illustrative positive screen, a fictional applicant needs `consent_to_process: true`,
+`intends_to_live_outside_quebec: true`, a dated qualifying work record with the additional
+verification booleans, and valid IELTS General / CELPIP General / PTE Core results.
+
+Ruleset: `CEC-screen-2026-12-17-v1`. Revalidate against official IRCC guidance before any
+professional or production use. This is an intentionally limited prototype.
+
+## Sprint 3.1 — Consolidated CEC accuracy update
+
+This is **preliminary screening only**, not a legal determination. Run `python -m pytest -q` (42 tests).
+
+- Multiple work records are combined by calendar day, capped at 30 total hours per week across overlapping jobs. Hours are pro-rated from weekly schedules, not actual timesheets; professional verification is necessary.
+- Language minimum thresholds are evaluated separately for IELTS General, CELPIP General, PTE Core, TEF Canada and TCF Canada; no mixing skills from different tests. Tests must be less than two years old at assessment. For TEF, supply `tef_score_scale: "legacy_equivalence"` only when the four scores are confirmed to be the IRCC legacy-equivalence scores. Other TEF scores trigger review.
+- NOC 2021 verification is **only a small reviewed subset** (`app/rules/noc.py`); unknown NOCs trigger `needs_review` rather than guessing a TEER from digits. This must be replaced by a complete licensed/official versioned NOC dataset before production.
+- Assessment `audit` includes ruleset, evaluation time, criterion statuses, capped hours, per-job flags, language threshold checks, and a SHA-256 fingerprint of selected inputs. This audit is returned in the response, **not stored**. Do not treat a hash as anonymization of sensitive data.
+- Multiple-TEER cases use the stricter CLB threshold as a conservative screen; review occupation-specific work hours before any negative immigration conclusion.
+- Physician self-employment exceptions, special university compensation, full-time-student exceptions, exact NOC duties, documentary evidence, and admissibility still require qualified professional review. The endpoint must not be used to make final client decisions.
+
+Official source references:
+- https://www.canada.ca/en/immigration-refugees-citizenship/services/immigrate-canada/express-entry/who-can-apply/canadian-experience-class.html
+- https://www.canada.ca/en/immigration-refugees-citizenship/services/immigrate-canada/express-entry/documents/language-test.html
+- https://www.canada.ca/en/immigration-refugees-citizenship/services/immigrate-canada/find-national-occupation-code.html

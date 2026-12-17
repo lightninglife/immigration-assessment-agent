@@ -21,12 +21,13 @@ class LanguageTest(StrictModel):
     reading: float = Field(ge=0)
     writing: float = Field(ge=0)
     speaking: float = Field(ge=0)
+    tef_score_scale: Literal['legacy_equivalence', 'new_699'] | None = None
 
     @model_validator(mode='after')
     def check_score_ranges(self):
         # Format checks only, NOT conversion to CLB/NCLC or IRCC validity checks.
         maxima = {'IELTS_GENERAL': 9, 'CELPIP_GENERAL': 12, 'PTE_CORE': 90,
-                  'TEF_CANADA': 450, 'TCF_CANADA': 700}
+                  'TEF_CANADA': 699, 'TCF_CANADA': 699}
         maximum = maxima[self.test_type]
         for field in ('listening', 'reading', 'writing', 'speaking'):
             if getattr(self, field) > maximum:
@@ -40,6 +41,11 @@ class WorkExperience(StrictModel):
     years: float = Field(ge=0, le=60)
     paid: bool = True
     authorized: bool | None = None
+    physically_in_canada: bool | None = None
+    canadian_employer: bool | None = None
+    self_employed: bool | None = None
+    full_time_student: bool | None = None
+    noc_duties_match: bool | None = None
     duties: str | None = None
     hours_per_week: float | None = Field(default=None, ge=0, le=168)
     start_date: date | None = None
@@ -96,6 +102,8 @@ class ApplicantProfile(StrictModel):
     immigration_history_status: Literal['unknown','none','provided'] = 'unknown'
     canadian_connections: CanadianConnections = Field(default_factory=CanadianConnections)
     province_preference: list[str] = Field(default_factory=list)
+    intends_to_live_outside_quebec: bool | None = None
+    admissibility_reviewed: bool | None = None
     consent_to_process: bool = False
 
     @model_validator(mode='after')

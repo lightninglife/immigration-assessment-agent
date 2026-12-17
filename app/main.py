@@ -11,3 +11,9 @@ def health():
 @app.post('/v1/intake/next', response_model=IntakeResponse)
 def intake_next(profile: ApplicantProfile):
     return next_questions(profile)
+
+from .cec import CECAssessment, assess_cec
+
+@app.post('/v1/assessment/cec', response_model=CECAssessment)
+def cec_assessment(profile: ApplicantProfile):
+    return assess_cec(profile)
