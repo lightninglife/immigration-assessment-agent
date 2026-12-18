@@ -308,3 +308,36 @@ python -m app.security create-tenant --tenant-name "Fictional Firm B" --username
 The CLI prompts for a password. Usernames are globally unique in this prototype. Back up the SQLite database before installing this sprint. Test on a **copy of your database first**, never with real applicant data. Do not run an older application image against a database after tenant schema migration; rebuild Docker after installing Sprint 12.
 
 **Not production ready:** SQLite tenancy is application-enforced rather than PostgreSQL row-level security. Tenant-aware database constraints, audited migrations, audit scoping for anonymous login failures, cross-tenant concurrency tests, external security review, encryption, TLS, MFA, and tenant lifecycle tooling remain future work.
+
+
+## Sprint 13 — PostgreSQL RLS laboratory (not application migration)
+
+The main API still uses SQLite. This sprint adds an **independent**, local-only PostgreSQL 16 container on 127.0.0.1:5433 with tenant-scoped tables, composite foreign keys, and RLS. **Do not migrate real records or point the API at this database.** Use fictional data only.
+
+Start the lab (choose a strong local-only password; do not commit or paste it):
+
+```bash
+read -rsp 'Sprint 13 local Postgres password: ' SPRINT13_POSTGRES_PASSWORD; echo
+export SPRINT13_POSTGRES_PASSWORD
+DOCKER_CONFIG="$HOME/.docker-sprint11" docker compose -f compose.postgres.yaml up -d
+DOCKER_CONFIG="$HOME/.docker-sprint11" docker compose -f compose.postgres.yaml ps
+```
+
+Test RLS using the postgres bootstrap connection with `SET LOCAL ROLE app_runtime` (the verification script rolls back all test data):
+
+```bash
+docker compose -f compose.postgres.yaml exec -T postgres-rls \
+  psql -U postgres -d immigration_rls_lab -v ON_ERROR_STOP=1 \
+  < postgres/002_verify_rls.sql
+python -m pytest -q
+```
+
+Expected SQL output ends in `PASS: PostgreSQL RLS denies unset tenant and isolates Firm A from Firm B`. The role `app_runtime` has no login and no BYPASSRLS. **Security caveat:** a production API must use a restricted database login, establish tenant context from server-verified identity inside each transaction (`SET LOCAL`), never accept a tenant ID from the client, and protect against arbitrary SQL execution and connection-pool context leaks. A tenant-settable session variable is not sufficient protection against SQL injection or a compromised runtime role. The lab is a database policy demonstration, not a secure production implementation.
+
+Stop without destroying the volume:
+
+```bash
+docker compose -f compose.postgres.yaml down
+```
+
+**Do not use `down -v`** unless deliberately discarding this lab database. Next sprint should map the existing SQLite schema and implement controlled migration, application database adapter, transaction-scoped tenant context, and real PostgreSQL integration tests.
