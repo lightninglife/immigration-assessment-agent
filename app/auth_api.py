@@ -27,7 +27,7 @@ class NewUser(BaseModel):
 def add_user(body: NewUser, identity=Depends(require_identity)):
     require_role(identity, 'admin')
     try:
-        uid = create_user(body.username, body.password, body.role)
+        uid = create_user(body.username, body.password, body.role, tenant_id=identity['tenant_id'])
     except ValueError as e:
         from fastapi import HTTPException
         raise HTTPException(422, str(e))
@@ -43,12 +43,12 @@ class ActiveUpdate(BaseModel):
 def list_users(identity=Depends(require_identity)):
     require_role(identity, 'admin')
     with connect() as c:
-        return {'items':[dict(r) for r in c.execute('SELECT id,username,role,active FROM users ORDER BY username')]}
+        return {'items':[dict(r) for r in c.execute('SELECT id,username,role,active FROM users WHERE tenant_id=? ORDER BY username', (identity['tenant_id'],))]}
 
 @router.patch('/users/{user_id}/active')
 def change_active(user_id: str, body: ActiveUpdate, identity=Depends(require_identity)):
     require_role(identity, 'admin')
-    return set_user_active(user_id, body.active, identity['id'])
+    return set_user_active(user_id, body.active, identity['id'], identity['tenant_id'])
 
 @router.get('/security-events')
 def security_events(limit: int = 100, identity=Depends(require_identity)):
@@ -56,4 +56,4 @@ def security_events(limit: int = 100, identity=Depends(require_identity)):
     if not 1 <= limit <= 500:
         raise HTTPException(422, 'limit must be 1..500')
     with connect() as c:
-        return {'items':[dict(r) for r in c.execute('SELECT * FROM security_events ORDER BY id DESC LIMIT ?', (limit,))]}
+        return {'items':[dict(r) for r in c.execute('SELECT * FROM security_events WHERE actor_id IN (SELECT id FROM users WHERE tenant_id=?) ORDER BY id DESC LIMIT ?', (identity['tenant_id'],limit))]}

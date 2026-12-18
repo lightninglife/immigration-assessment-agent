@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 bearer = HTTPBearer(auto_error=False)
 ROLES = {'admin', 'reviewer', 'viewer'}
+DEFAULT_TENANT = 'legacy-default'  # Existing records remain in one isolated tenant
 
 def utcnow():
     return datetime.now(timezone.utc)
@@ -27,6 +28,15 @@ def init(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS case_grants (case_id TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id), PRIMARY KEY(case_id,user_id))''')
     conn.execute('''CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires_at TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)''')
     migrate(conn)
+    conn.execute("CREATE TABLE IF NOT EXISTS tenants (id TEXT PRIMARY KEY, name TEXT NOT NULL)")
+    if not conn.execute("SELECT 1 FROM tenants WHERE id=?", (DEFAULT_TENANT,)).fetchone():
+        conn.execute("INSERT INTO tenants(id,name) VALUES(?,?)", (DEFAULT_TENANT, 'Legacy development workspace'))
+    cols = {r[1] for r in conn.execute('PRAGMA table_info(users)')}
+    if 'tenant_id' not in cols:
+        conn.execute('ALTER TABLE users ADD COLUMN tenant_id TEXT')
+    if conn.execute('SELECT 1 FROM users WHERE tenant_id IS NULL LIMIT 1').fetchone():
+        conn.execute('UPDATE users SET tenant_id=? WHERE tenant_id IS NULL', (DEFAULT_TENANT,))
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_users_tenant ON users(tenant_id)')
 
 def connect():
     p = path()
@@ -40,16 +50,18 @@ def connect():
 def password_hash(password, salt):
     return hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), 600_000).hex()
 
-def create_user(username, password, role='reviewer', *, bootstrap=False):
+def create_user(username, password, role='reviewer', *, bootstrap=False, tenant_id=DEFAULT_TENANT):
     if role not in ROLES or len(password) < 14 or len(password) > 1024 or not username or len(username) > 80:
         raise ValueError('Valid username, role and password of at least 14 characters required')
     from uuid import uuid4
     with connect() as c:
         if bootstrap and c.execute('SELECT 1 FROM users LIMIT 1').fetchone():
             raise ValueError('Bootstrap allowed only when no users exist')
+        if not c.execute('SELECT 1 FROM tenants WHERE id=?', (tenant_id,)).fetchone():
+            raise ValueError('Tenant not found')
         salt = secrets.token_hex(16)
         uid = str(uuid4())
-        c.execute('INSERT INTO users(id,username,salt,password_hash,role) VALUES(?,?,?,?,?)', (uid, username, salt, password_hash(password, salt), role))
+        c.execute('INSERT INTO users(id,username,salt,password_hash,role,tenant_id) VALUES(?,?,?,?,?,?)', (uid, username, salt, password_hash(password, salt), role, tenant_id))
         c.commit()
         return uid
 
@@ -61,15 +73,15 @@ def security_event(conn, kind, actor=None, target=None, details=''):
     conn.execute('INSERT INTO security_events(occurred_at,actor_id,event_type,target_id,details) VALUES(?,?,?,?,?)',
                  (utcnow().isoformat(), actor, kind, target, details))
 
-def set_user_active(user_id, active, actor):
+def set_user_active(user_id, active, actor, tenant_id=DEFAULT_TENANT):
     with connect() as c:
-        user = c.execute('SELECT id,role,active FROM users WHERE id=?', (user_id,)).fetchone()
+        user = c.execute('SELECT id,role,active FROM users WHERE id=? AND tenant_id=?', (user_id,tenant_id)).fetchone()
         if not user:
             raise HTTPException(404, 'User not found')
         if not active and user_id == actor:
             raise HTTPException(409, 'Cannot disable own account')
         if not active and user['role'] == 'admin' and user['active']:
-            count = c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1").fetchone()[0]
+            count = c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1 AND tenant_id=?", (tenant_id,)).fetchone()[0]
             if count <= 1:
                 raise HTTPException(409, 'Cannot disable last active administrator')
         c.execute('UPDATE users SET active=? WHERE id=?', (int(active),user_id))
@@ -98,7 +110,7 @@ def login(body: LoginRequest):
         ok = hmac.compare_digest(password_hash(body.password, salt), expected)
         if not u or not u['active'] or not ok:
             c.execute('INSERT INTO login_attempts(username_digest,attempted_at) VALUES(?,?)', (key, utcnow().isoformat()))
-            security_event(c, 'login_failed', None, None)
+            security_event(c, 'login_failed', u['id'] if u else None, None)
             c.commit()
             raise HTTPException(401, 'Invalid credentials', headers={'WWW-Authenticate':'Bearer'})
         c.execute('DELETE FROM login_attempts WHERE username_digest=?', (key,))
@@ -114,10 +126,10 @@ def require_identity(credentials: HTTPAuthorizationCredentials | None = Depends(
         raise HTTPException(401, 'Authentication required', headers={'WWW-Authenticate':'Bearer'})
     digest = hashlib.sha256(credentials.credentials.encode()).hexdigest()
     with connect() as c:
-        row = c.execute('''SELECT u.id,u.username,u.role,u.active,s.expires_at,s.revoked FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?''', (digest,)).fetchone()
+        row = c.execute('''SELECT u.id,u.username,u.role,u.tenant_id,u.active,s.expires_at,s.revoked FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?''', (digest,)).fetchone()
     if not row or not row['active'] or row['revoked'] or datetime.fromisoformat(row['expires_at']) <= utcnow():
         raise HTTPException(401, 'Invalid or expired token', headers={'WWW-Authenticate':'Bearer'})
-    return {'id':row['id'], 'username':row['username'], 'role':row['role']}
+    return {'id':row['id'], 'username':row['username'], 'role':row['role'], 'tenant_id':row['tenant_id']}
 
 def require_role(identity, *roles):
     if identity['role'] not in roles:
@@ -130,17 +142,40 @@ def revoke(credentials):
         security_event(c, 'logout', None, None)
         c.commit()
 
+def provision_tenant(name, username, password):
+    """Offline tenant provisioning; never called from a tenant's API."""
+    from uuid import uuid4
+    tenant_id = str(uuid4())
+    with connect() as c:
+        c.execute('INSERT INTO tenants(id,name) VALUES(?,?)', (tenant_id,name))
+        c.commit()
+    try:
+        uid = create_user(username, password, 'admin', tenant_id=tenant_id)
+    except Exception:
+        with connect() as c:
+            c.execute('DELETE FROM tenants WHERE id=?', (tenant_id,))
+            c.commit()
+        raise
+    return tenant_id, uid
+
 def cli():
     parser = argparse.ArgumentParser(description='Create initial local administrator; password read from prompt')
-    parser.add_argument('bootstrap-admin', choices=['bootstrap-admin'])
+    parser.add_argument('command', choices=['bootstrap-admin', 'create-tenant'])
+    parser.add_argument('--tenant-name', default=None)
     parser.add_argument('--username', default='admin')
     args = parser.parse_args()
     import getpass
     pw = getpass.getpass('New administrator password (14+ characters): ')
     if pw != getpass.getpass('Confirm password: '):
         raise SystemExit('Passwords do not match')
-    create_user(args.username, pw, 'admin', bootstrap=True)
-    print('Administrator created')
+    if args.command == 'create-tenant':
+        if not args.tenant_name:
+            raise SystemExit('--tenant-name required')
+        tid, _ = provision_tenant(args.tenant_name, args.username, pw)
+        print('Tenant created:', tid)
+    else:
+        create_user(args.username, pw, 'admin', bootstrap=True)
+        print('Administrator created')
 
 if __name__ == '__main__':
     cli()

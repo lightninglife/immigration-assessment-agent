@@ -294,3 +294,17 @@ Proposed future components: Route 53 -> CloudFront/WAF or ALB with TLS -> privat
 ### Verification
 
 `python -m pytest -q` runs the existing suite plus deployment configuration tests. No Docker daemon is required to run pytest. The Docker build and runtime health check must be validated separately on the developer's machine.
+
+## Sprint 12 — experimental tenant isolation (fictional data only)
+
+The existing SQLite workspace is assigned to the `legacy-default` tenant without deleting records. Existing accounts stay in that tenant. All new cases are assigned to the authenticated user's tenant; tenant administrators can only manage users and cases in their own tenant. Cross-tenant case lookup returns 404, and sharing/assignment to another tenant is rejected.
+
+Provision a **second fictional tenant** offline (not via tenant administrator API):
+
+```bash
+python -m app.security create-tenant --tenant-name "Fictional Firm B" --username firm_b_admin
+```
+
+The CLI prompts for a password. Usernames are globally unique in this prototype. Back up the SQLite database before installing this sprint. Test on a **copy of your database first**, never with real applicant data. Do not run an older application image against a database after tenant schema migration; rebuild Docker after installing Sprint 12.
+
+**Not production ready:** SQLite tenancy is application-enforced rather than PostgreSQL row-level security. Tenant-aware database constraints, audited migrations, audit scoping for anonymous login failures, cross-tenant concurrency tests, external security review, encryption, TLS, MFA, and tenant lifecycle tooling remain future work.
