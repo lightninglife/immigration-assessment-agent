@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from .operations import migrate
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
@@ -25,6 +26,7 @@ def init(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS security_events (id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at TEXT NOT NULL, actor_id TEXT, event_type TEXT NOT NULL, target_id TEXT, details TEXT NOT NULL DEFAULT '')''')
     conn.execute('''CREATE TABLE IF NOT EXISTS case_grants (case_id TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id), PRIMARY KEY(case_id,user_id))''')
     conn.execute('''CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires_at TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)''')
+    migrate(conn)
 
 def connect():
     p = path()
@@ -79,15 +81,27 @@ def set_user_active(user_id, active, actor):
 
 def login(body: LoginRequest):
     with connect() as c:
+        # Per-username throttling; shared by all API workers through SQLite.
+        # This is a local prototype safeguard, not IP-aware edge rate limiting.
+        key = hashlib.sha256(body.username.strip().casefold().encode()).hexdigest()
+        cutoff = (utcnow() - timedelta(minutes=15)).isoformat()
+        c.execute('DELETE FROM login_attempts WHERE attempted_at < ?', (cutoff,))
+        count = c.execute('SELECT COUNT(*) FROM login_attempts WHERE username_digest=? AND attempted_at>=?', (key, cutoff)).fetchone()[0]
+        if count >= 5:
+            security_event(c, 'login_rate_limited', None, None)
+            c.commit()
+            raise HTTPException(429, 'Too many login attempts; try again later', headers={'Retry-After':'900'})
         u = c.execute('SELECT * FROM users WHERE username=?', (body.username,)).fetchone()
         # Always perform expensive verification to reduce account enumeration timing.
         salt = u['salt'] if u else '00' * 16
         expected = u['password_hash'] if u else '00' * 32
         ok = hmac.compare_digest(password_hash(body.password, salt), expected)
         if not u or not u['active'] or not ok:
+            c.execute('INSERT INTO login_attempts(username_digest,attempted_at) VALUES(?,?)', (key, utcnow().isoformat()))
             security_event(c, 'login_failed', None, None)
             c.commit()
             raise HTTPException(401, 'Invalid credentials', headers={'WWW-Authenticate':'Bearer'})
+        c.execute('DELETE FROM login_attempts WHERE username_digest=?', (key,))
         token = secrets.token_urlsafe(48)
         expiry = utcnow() + timedelta(hours=8)
         c.execute('INSERT INTO sessions VALUES(?,?,?,0)', (hashlib.sha256(token.encode()).hexdigest(), u['id'], expiry.isoformat()))
