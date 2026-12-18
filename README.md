@@ -242,3 +242,55 @@ Use a unique restore path that does not already exist. Never run the restore com
 **Login throttling:** Five unsuccessful attempts per username in a rolling 15-minute window cause HTTP 429 and a `login_rate_limited` audit event. A successful login clears that username's failure history. This is not a substitute for network/IP rate limiting, MFA, account recovery, WAF, or monitoring.
 
 **Deployment safety guard:** `IMMIGRATION_ENV` must be `development`; setting `production` deliberately prevents startup. All APIs, including the stateless assessment endpoints, remain unsuitable for public deployment or real client PII. Use `--host 127.0.0.1`, keep Swagger local, and do not set up internet exposure. Encryption at rest, MFA, audit integrity, data retention/deletion, TLS, tenant isolation, disaster recovery and independent security assessment remain open work.
+
+
+## Sprint 11 — Secure deployment architecture (local prototype only)
+
+**Never deploy this configuration to a public host or use real applicant data.** `IMMIGRATION_ENV=production` is intentionally blocked. Authentication, authorization and a Docker container do not make the application production-ready.
+
+### Local Docker quick start (Docker Engine + Compose plugin required)
+
+1. From the repository root, run `docker compose config` and `docker compose build`.
+2. Run `docker compose up -d`. This uses a **new, separate named Docker volume**; it does not import or modify your WSL `data/workspace.sqlite3`.
+3. Run `python scripts/verify_local_deployment.py` or visit `http://127.0.0.1:8001/docs`.
+4. Bootstrap the **container-only** admin once: `docker compose exec -it immigration-agent python -m app.security bootstrap-admin --username admin`. Use a new unique password, not your WSL password.
+5. Run `docker compose ps` and `docker compose logs --tail=30` to inspect health. Avoid logging passwords, tokens or applicant data.
+6. Run `docker compose down` to stop. **Do not use `docker compose down -v`**, which deletes the container database volume.
+
+Port 8001 is bound to loopback only. Stop any WSL Uvicorn process using 8001 before running Docker. Container uses non-root user, drops Linux capabilities, disallows privilege escalation, has a read-only root filesystem and a writable named SQLite volume. The application remains in development mode.
+
+### AWS architecture — design only, do not deploy yet
+
+Proposed future components: Route 53 -> CloudFront/WAF or ALB with TLS -> private ECS Fargate service -> managed PostgreSQL (RDS/Aurora) with encrypted storage, automated backups, IAM-based secrets retrieval, restricted security groups and per-tenant authorization. Centralized security monitoring and key rotation would be required. Current SQLite application does **not** support this architecture without a database layer redesign. Do not use a shared SQLite file across ECS tasks.
+
+**Before real clients:** threat model, tenant isolation tests, encrypted storage and key lifecycle, MFA, TLS, database migration strategy, secrets management, privacy/data-retention controls, vulnerability scanning, secure CI/CD, restore drills, incident response and independent security review.
+
+### Verification
+
+`python -m pytest -q` runs the existing suite plus deployment configuration tests. No Docker daemon is required to run pytest. The Docker build and runtime health check must be validated separately on the developer's machine.
+
+
+## Sprint 11 — Secure deployment architecture (local prototype only)
+
+**Never deploy this configuration to a public host or use real applicant data.** `IMMIGRATION_ENV=production` is intentionally blocked. Authentication, authorization and a Docker container do not make the application production-ready.
+
+### Local Docker quick start (Docker Engine + Compose plugin required)
+
+1. From the repository root, run `docker compose config` and `docker compose build`.
+2. Run `docker compose up -d`. This uses a **new, separate named Docker volume**; it does not import or modify your WSL `data/workspace.sqlite3`.
+3. Run `python scripts/verify_local_deployment.py` or visit `http://127.0.0.1:8001/docs`.
+4. Bootstrap the **container-only** admin once: `docker compose exec -it immigration-agent python -m app.security bootstrap-admin --username admin`. Use a new unique password, not your WSL password.
+5. Run `docker compose ps` and `docker compose logs --tail=30` to inspect health. Avoid logging passwords, tokens or applicant data.
+6. Run `docker compose down` to stop. **Do not use `docker compose down -v`**, which deletes the container database volume.
+
+Port 8001 is bound to loopback only. Stop any WSL Uvicorn process using 8001 before running Docker. Container uses non-root user, drops Linux capabilities, disallows privilege escalation, has a read-only root filesystem and a writable named SQLite volume. The application remains in development mode.
+
+### AWS architecture — design only, do not deploy yet
+
+Proposed future components: Route 53 -> CloudFront/WAF or ALB with TLS -> private ECS Fargate service -> managed PostgreSQL (RDS/Aurora) with encrypted storage, automated backups, IAM-based secrets retrieval, restricted security groups and per-tenant authorization. Centralized security monitoring and key rotation would be required. Current SQLite application does **not** support this architecture without a database layer redesign. Do not use a shared SQLite file across ECS tasks.
+
+**Before real clients:** threat model, tenant isolation tests, encrypted storage and key lifecycle, MFA, TLS, database migration strategy, secrets management, privacy/data-retention controls, vulnerability scanning, secure CI/CD, restore drills, incident response and independent security review.
+
+### Verification
+
+`python -m pytest -q` runs the existing suite plus deployment configuration tests. No Docker daemon is required to run pytest. The Docker build and runtime health check must be validated separately on the developer's machine.
