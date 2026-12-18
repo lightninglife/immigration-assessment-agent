@@ -1,0 +1,441 @@
+"""Sprint 14B opt-in PostgreSQL case pilot. Does not replace SQLite routes.
+
+Only fictional data. Authentication remains SQLite-backed; verified identity supplies
+server-side tenant UUID. RLS applies to all pilot case operations.
+"""
+import json
+import hashlib
+import os
+from uuid import UUID, uuid4
+from datetime import datetime, timezone
+from functools import lru_cache
+from fastapi import APIRouter, Depends, HTTPException, Query
+from .security import require_identity, require_role
+from .workspace import CaseInput, CaseUpdate, DocumentInput, DocumentUpdate, require_consent
+from .postgres_adapter import PostgresRLSAdapter, validated_tenant_id
+from .models import ApplicantProfile
+from .fsw import FSWDetails
+from .unified import UnifiedRequest, assess_all
+
+router = APIRouter(prefix='/v1/postgres-pilot', tags=['PostgreSQL case pilot (fictional data only)'])
+
+@lru_cache(maxsize=1)
+def adapter():
+    from psycopg_pool import ConnectionPool
+    url = os.environ.get('IMMIGRATION_PG_PILOT_DATABASE_URL')
+    if not url:
+        raise RuntimeError('PostgreSQL pilot is not configured')
+    # The restricted login must have NO BYPASSRLS, and must not own tables.
+    pool = ConnectionPool(conninfo=url, min_size=1, max_size=5, kwargs={'autocommit': False})
+    return PostgresRLSAdapter(pool)
+
+def _tenant(identity):
+    return validated_tenant_id(identity['tenant_id'])
+
+def _row_view(row):
+    return {'id':str(row[0]), 'version':row[1], 'created_at':row[2].isoformat(),
+            'updated_at':row[3].isoformat(), 'profile':row[4], 'fsw':row[5]}
+
+@router.post('/cases', status_code=201)
+def create_case(body: CaseInput, identity=Depends(require_identity)):
+    require_role(identity, 'admin', 'reviewer')
+    require_consent(body.profile)
+    tenant = _tenant(identity)
+    case_id = str(uuid4())
+    stamp = datetime.now(timezone.utc)
+    with adapter().tenant_transaction(tenant) as conn:
+        row = conn.execute('''INSERT INTO tenant_app.cases
+            (tenant_id,id,applicant_id,profile_json,fsw_json,owner_id,version,created_at,updated_at)
+            VALUES (%s,%s,%s,%s::jsonb,%s::jsonb,%s,1,%s,%s)
+            RETURNING id,version,created_at,updated_at,profile_json,fsw_json''',
+            (tenant,case_id,body.profile.applicant_id,body.profile.model_dump_json(),
+             body.fsw.model_dump_json(),identity['id'],stamp,stamp)).fetchone()
+    return _row_view(row)
+
+@router.get('/cases')
+def list_cases(limit: int=Query(50,ge=1,le=100), offset: int=Query(0,ge=0), identity=Depends(require_identity)):
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        rows = conn.execute('''SELECT id,applicant_id,version,created_at,updated_at
+            FROM tenant_app.cases WHERE (%s = 'admin' OR owner_id=%s)
+            ORDER BY created_at DESC,id LIMIT %s OFFSET %s''',
+            (identity['role'],identity['id'],limit,offset)).fetchall()
+    return {'items':[{'id':str(r[0]),'applicant_id':r[1],'version':r[2],
+                      'created_at':r[3].isoformat(),'updated_at':r[4].isoformat()} for r in rows],
+            'limit':limit,'offset':offset}
+
+def _visible_case(conn,case_id,identity, lock=False):
+    try:
+        case_id = str(UUID(case_id))
+    except (ValueError,TypeError):
+        raise HTTPException(404,'Case not found')
+    row = conn.execute('''SELECT id,version,created_at,updated_at,profile_json,fsw_json,owner_id
+        FROM tenant_app.cases WHERE id=%s AND (%s='admin' OR owner_id=%s)'''+(' FOR UPDATE' if lock else ''),
+        (case_id,identity['role'],identity['id'])).fetchone()
+    if row is None:
+        raise HTTPException(404,'Case not found')
+    return row
+
+@router.get('/cases/{case_id}')
+def read_case(case_id: str,identity=Depends(require_identity)):
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        return _row_view(_visible_case(conn,case_id,identity))
+
+@router.put('/cases/{case_id}')
+def update_case(case_id: str,body: CaseUpdate,identity=Depends(require_identity)):
+    require_role(identity,'admin','reviewer')
+    require_consent(body.profile)
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        old = _visible_case(conn,case_id,identity,lock=True)
+        if identity['role'] != 'admin' and old[6] != identity['id']:
+            raise HTTPException(403,'Only case owner can modify')
+        if old[1] != body.expected_version:
+            raise HTTPException(409,'Stale version: refresh case before updating')
+        row = conn.execute('''UPDATE tenant_app.cases SET applicant_id=%s,profile_json=%s::jsonb,
+            fsw_json=%s::jsonb,version=version+1,updated_at=%s WHERE id=%s
+            RETURNING id,version,created_at,updated_at,profile_json,fsw_json''',
+            (body.profile.applicant_id,body.profile.model_dump_json(),body.fsw.model_dump_json(),
+             datetime.now(timezone.utc),old[0])).fetchone()
+    return _row_view(row)
+
+
+# Sprint 15B: PostgreSQL assessment persistence
+
+@router.post('/cases/{case_id}/assessments', status_code=201)
+def create_postgres_assessment(
+    case_id: str,
+    identity=Depends(require_identity),
+):
+    require_role(identity, 'admin', 'reviewer')
+
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        case = _visible_case(conn, case_id, identity, lock=True)
+
+        if identity['role'] != 'admin' and case[6] != identity['id']:
+            raise HTTPException(403, 'Only case owner can modify')
+
+        profile = ApplicantProfile.model_validate(case[4])
+        fsw = FSWDetails.model_validate(case[5])
+
+        require_consent(profile)
+
+        result = assess_all(
+            UnifiedRequest(profile=profile, fsw=fsw)
+        )
+
+        payload = result.model_dump(mode='json')
+        payload['audit']['persistence'] = (
+            'postgres_assessment_snapshot_stored'
+        )
+
+        for program in payload['programs'].values():
+            program['audit']['persistence'] = (
+                'embedded_in_postgres_assessment_snapshot'
+            )
+
+        fingerprint = hashlib.sha256(
+            json.dumps(
+                {
+                    'profile': profile.model_dump(mode='json'),
+                    'fsw': fsw.model_dump(mode='json'),
+                },
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+
+        assessment_id = str(uuid4())
+        timestamp = datetime.now(timezone.utc).isoformat()
+
+        snapshot = {
+            'created_at': timestamp,
+            'case_version': case[1],
+            'ruleset': result.ruleset,
+            'input_sha256': fingerprint,
+            'assessment': payload,
+        }
+
+        conn.execute(
+            """
+            INSERT INTO tenant_app.assessments
+                (tenant_id, id, case_id, result_json)
+            VALUES (%s, %s, %s, %s::jsonb)
+            """,
+            (
+                _tenant(identity),
+                assessment_id,
+                str(case[0]),
+                json.dumps(snapshot),
+            ),
+        )
+
+    return {
+        'id': assessment_id,
+        'case_id': str(case[0]),
+        **snapshot,
+    }
+
+
+@router.get('/cases/{case_id}/assessments')
+def list_postgres_assessments(
+    case_id: str,
+    identity=Depends(require_identity),
+):
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        case = _visible_case(conn, case_id, identity)
+
+        rows = conn.execute(
+            """
+            SELECT id, result_json
+            FROM tenant_app.assessments
+            WHERE case_id = %s
+            ORDER BY (result_json->>'created_at') DESC, id DESC
+            """,
+            (case[0],),
+        ).fetchall()
+
+    return {
+        'items': [
+            {
+                'id': str(row[0]),
+                'case_id': str(case[0]),
+                **row[1],
+            }
+            for row in rows
+        ]
+    }
+
+
+# Sprint 15C: PostgreSQL document metadata
+
+def _document_view(row):
+    return {
+        'id': str(row[0]),
+        'case_id': str(row[1]),
+        'document_type': row[2],
+        'title': row[3],
+        'status': row[4],
+        'reviewer_notes': row[5],
+        'verified_at': row[6].isoformat() if row[6] else None,
+        'created_at': row[7].isoformat(),
+        'updated_at': row[8].isoformat(),
+    }
+
+
+def _document_columns():
+    return """
+        id, case_id, document_type, title, status,
+        reviewer_notes, verified_at, created_at, updated_at
+    """
+
+
+@router.post('/cases/{case_id}/documents', status_code=201)
+def create_postgres_document(
+    case_id: str,
+    body: DocumentInput,
+    identity=Depends(require_identity),
+):
+    require_role(identity, 'admin', 'reviewer')
+    tenant = _tenant(identity)
+
+    with adapter().tenant_transaction(tenant) as conn:
+        case = _visible_case(conn, case_id, identity, lock=True)
+
+        if identity['role'] != 'admin' and case[6] != identity['id']:
+            raise HTTPException(403, 'Only case owner can modify')
+
+        document_id = str(uuid4())
+        timestamp = datetime.now(timezone.utc)
+        verified = timestamp if body.status == 'verified' else None
+
+        row = conn.execute(
+            """
+            INSERT INTO tenant_app.documents (
+                tenant_id, id, case_id, document_type, title,
+                status, reviewer_notes, verified_at,
+                created_at, updated_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING
+                id, case_id, document_type, title, status,
+                reviewer_notes, verified_at, created_at, updated_at
+            """,
+            (
+                tenant,
+                document_id,
+                str(case[0]),
+                body.document_type,
+                body.title,
+                body.status,
+                body.reviewer_notes,
+                verified,
+                timestamp,
+                timestamp,
+            ),
+        ).fetchone()
+
+    return _document_view(row)
+
+
+@router.get('/cases/{case_id}/documents')
+def list_postgres_documents(
+    case_id: str,
+    identity=Depends(require_identity),
+):
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        case = _visible_case(conn, case_id, identity)
+
+        rows = conn.execute(
+            """
+            SELECT
+                id, case_id, document_type, title, status,
+                reviewer_notes, verified_at, created_at, updated_at
+            FROM tenant_app.documents
+            WHERE case_id = %s
+            ORDER BY created_at, id
+            """,
+            (case[0],),
+        ).fetchall()
+
+    return {'items': [_document_view(row) for row in rows]}
+
+
+@router.put('/cases/{case_id}/documents/{document_id}')
+def review_postgres_document(
+    case_id: str,
+    document_id: str,
+    body: DocumentUpdate,
+    identity=Depends(require_identity),
+):
+    require_role(identity, 'admin', 'reviewer')
+    tenant = _tenant(identity)
+
+    try:
+        document_id = str(UUID(document_id))
+    except (ValueError, TypeError):
+        raise HTTPException(404, 'Document not found')
+
+    with adapter().tenant_transaction(tenant) as conn:
+        case = _visible_case(conn, case_id, identity, lock=True)
+
+        if identity['role'] != 'admin' and case[6] != identity['id']:
+            raise HTTPException(403, 'Only case owner can modify')
+
+        old = conn.execute(
+            """
+            SELECT verified_at
+            FROM tenant_app.documents
+            WHERE id = %s AND case_id = %s
+            FOR UPDATE
+            """,
+            (document_id, case[0]),
+        ).fetchone()
+
+        if old is None:
+            raise HTTPException(404, 'Document not found')
+
+        timestamp = datetime.now(timezone.utc)
+
+        verified = (
+            (old[0] or timestamp)
+            if body.status == 'verified'
+            else None
+        )
+
+        row = conn.execute(
+            """
+            UPDATE tenant_app.documents
+            SET document_type = %s,
+                title = %s,
+                status = %s,
+                reviewer_notes = %s,
+                verified_at = %s,
+                updated_at = %s
+            WHERE id = %s AND case_id = %s
+            RETURNING
+                id, case_id, document_type, title, status,
+                reviewer_notes, verified_at, created_at, updated_at
+            """,
+            (
+                body.document_type,
+                body.title,
+                body.status,
+                body.reviewer_notes,
+                verified,
+                timestamp,
+                document_id,
+                case[0],
+            ),
+        ).fetchone()
+
+    return _document_view(row)
+
+
+# Sprint 16A: authenticated explanation of stored assessment snapshots
+
+@router.get('/cases/{case_id}/assessments/{assessment_id}/explanation')
+def explain_postgres_assessment(
+    case_id: str,
+    assessment_id: str,
+    identity=Depends(require_identity),
+):
+    from .ai_explanation import prepare_explanation
+    from .unified import UnifiedAssessment
+
+    try:
+        assessment_uuid = str(UUID(assessment_id))
+    except (ValueError, TypeError):
+        raise HTTPException(404, 'Assessment not found')
+
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        case = _visible_case(conn, case_id, identity)
+
+        row = conn.execute(
+            """
+            SELECT result_json
+            FROM tenant_app.assessments
+            WHERE id = %s AND case_id = %s
+            """,
+            (assessment_uuid, case[0]),
+        ).fetchone()
+
+        if row is None:
+            raise HTTPException(404, 'Assessment not found')
+
+        snapshot = row[0]
+
+        try:
+            assessment = UnifiedAssessment.model_validate(
+                snapshot['assessment']
+            )
+            case_version = snapshot['case_version']
+            if not isinstance(case_version, int) or isinstance(case_version, bool):
+                raise ValueError('Invalid case version')
+            explanation = prepare_explanation(assessment)
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(
+                500,
+                'Stored assessment snapshot is invalid',
+            ) from None
+
+    from .ai_payload import build_safe_ai_payload
+    from .ai_factory import get_ai_provider
+
+    safe_payload = build_safe_ai_payload(explanation)
+    from pydantic import ValidationError
+
+    try:
+        provider = get_ai_provider()
+    except (ValidationError, RuntimeError):
+        raise HTTPException(
+            status_code=503,
+            detail="AI explanation service unavailable",
+        ) from None
+
+    draft = provider.generate(safe_payload)
+
+    return {
+        'assessment_id': assessment_uuid,
+        'case_id': str(case[0]),
+        'case_version': snapshot['case_version'],
+        'explanation': explanation.model_dump(mode='json'),
+        'draft': draft.model_dump(mode='json'),
+    }

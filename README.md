@@ -367,3 +367,34 @@ and must obtain tenant identity only from validated server-side authentication.
 The `PostgresRLSAdapter` accepts a verified tenant UUID; it does not authenticate
 users itself. The pool uses one connection in the lab to prove no context leakage
 across sequential requests. Sprint 14B will integrate the full workspace schema.
+
+## Sprint 14B — opt-in PostgreSQL case pilot
+
+**Scope:** Fictional records only. The existing `/v1/workspace` SQLite API is unchanged.
+The opt-in `/v1/postgres-pilot/cases` API supports create, list, read and optimistic
+versioned update. Documents, assessments, sharing, audit events, and full backend
+switching are **not** migrated yet. Do not use with real applicant data.
+
+1. Apply `postgres/003_workspace_pilot.sql` to the running Sprint 13 PostgreSQL
+   lab as `postgres`. It adds case fields and a restricted login role without
+   disabling the existing RLS policies.
+2. Set a strong password for `app_pilot_login` using interactive `psql`:
+   `\\password app_pilot_login`. Do not put credentials into source control.
+3. Set `IMMIGRATION_PG_PILOT_ENABLED=1` and
+   `IMMIGRATION_PG_PILOT_DATABASE_URL` to a URL using `app_pilot_login`.
+   Percent-encode special characters in the password. The URL is read only
+   when a pilot endpoint is invoked.
+4. Start Uvicorn on a spare loopback port (for example 8004). Authenticate
+   using the existing SQLite-backed `/v1/auth/login` endpoint. The pilot
+   routes use the verified identity's `tenant_id`, and the PostgreSQL adapter
+   sets it with transaction-scoped `set_config(..., true)`.
+5. Use only fictional profiles. Verify Firm A cannot list/read Firm B cases,
+   and test updating a case with a stale `expected_version` returns 409.
+
+**Security limitations:** This is a staged integration pilot, not a completed
+production migration. The authentication and user store remain SQLite-backed;
+PostgreSQL case owner IDs are text references to that store. The pilot currently
+implements owner/admin access, not shared-case grants. The PostgreSQL login
+role must remain restricted; never connect the pilot using `postgres` or a
+role with BYPASSRLS. Further integration tests, transaction/session role
+verification, deployment controls, and independent security review are required.

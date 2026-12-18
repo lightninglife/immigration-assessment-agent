@@ -48,3 +48,8 @@ async def security_headers(request, call_next):
     response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Frame-Options'] = 'DENY'
     return response
+
+# Sprint 14B: explicitly opt-in, isolated PostgreSQL pilot endpoints.
+if os.getenv('IMMIGRATION_PG_PILOT_ENABLED') == '1':
+    from .postgres_workspace import router as postgres_pilot_router
+    app.include_router(postgres_pilot_router)
