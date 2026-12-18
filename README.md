@@ -1,4 +1,4 @@
-# Canadian Immigration Assessment Agent — Sprint 1
+# Canadian Immigration Assessment Agent
 
 An initial **FastAPI adaptive intake prototype** for licensed immigration professionals. This is **not** a legal eligibility or CRS calculation engine. It provides no immigration advice and stores no applicant information.
 
@@ -270,31 +270,6 @@ Proposed future components: Route 53 -> CloudFront/WAF or ALB with TLS -> privat
 `python -m pytest -q` runs the existing suite plus deployment configuration tests. No Docker daemon is required to run pytest. The Docker build and runtime health check must be validated separately on the developer's machine.
 
 
-## Sprint 11 — Secure deployment architecture (local prototype only)
-
-**Never deploy this configuration to a public host or use real applicant data.** `IMMIGRATION_ENV=production` is intentionally blocked. Authentication, authorization and a Docker container do not make the application production-ready.
-
-### Local Docker quick start (Docker Engine + Compose plugin required)
-
-1. From the repository root, run `docker compose config` and `docker compose build`.
-2. Run `docker compose up -d`. This uses a **new, separate named Docker volume**; it does not import or modify your WSL `data/workspace.sqlite3`.
-3. Run `python scripts/verify_local_deployment.py` or visit `http://127.0.0.1:8001/docs`.
-4. Bootstrap the **container-only** admin once: `docker compose exec -it immigration-agent python -m app.security bootstrap-admin --username admin`. Use a new unique password, not your WSL password.
-5. Run `docker compose ps` and `docker compose logs --tail=30` to inspect health. Avoid logging passwords, tokens or applicant data.
-6. Run `docker compose down` to stop. **Do not use `docker compose down -v`**, which deletes the container database volume.
-
-Port 8001 is bound to loopback only. Stop any WSL Uvicorn process using 8001 before running Docker. Container uses non-root user, drops Linux capabilities, disallows privilege escalation, has a read-only root filesystem and a writable named SQLite volume. The application remains in development mode.
-
-### AWS architecture — design only, do not deploy yet
-
-Proposed future components: Route 53 -> CloudFront/WAF or ALB with TLS -> private ECS Fargate service -> managed PostgreSQL (RDS/Aurora) with encrypted storage, automated backups, IAM-based secrets retrieval, restricted security groups and per-tenant authorization. Centralized security monitoring and key rotation would be required. Current SQLite application does **not** support this architecture without a database layer redesign. Do not use a shared SQLite file across ECS tasks.
-
-**Before real clients:** threat model, tenant isolation tests, encrypted storage and key lifecycle, MFA, TLS, database migration strategy, secrets management, privacy/data-retention controls, vulnerability scanning, secure CI/CD, restore drills, incident response and independent security review.
-
-### Verification
-
-`python -m pytest -q` runs the existing suite plus deployment configuration tests. No Docker daemon is required to run pytest. The Docker build and runtime health check must be validated separately on the developer's machine.
-
 ## Sprint 12 — experimental tenant isolation (fictional data only)
 
 The existing SQLite workspace is assigned to the `legacy-default` tenant without deleting records. Existing accounts stay in that tenant. All new cases are assigned to the authenticated user's tenant; tenant administrators can only manage users and cases in their own tenant. Cross-tenant case lookup returns 404, and sharing/assignment to another tenant is rejected.
@@ -398,3 +373,45 @@ implements owner/admin access, not shared-case grants. The PostgreSQL login
 role must remain restricted; never connect the pilot using `postgres` or a
 role with BYPASSRLS. Further integration tests, transaction/session role
 verification, deployment controls, and independent security review are required.
+
+## Sprint 15 — PostgreSQL workspace expansion
+
+The opt-in PostgreSQL pilot now supports authenticated case management,
+saved unified assessments, assessment history, and document metadata.
+
+- Assessment snapshots retain case version, ruleset, results, and audit fingerprint.
+- Document metadata supports registration, listing, and review updates.
+- PostgreSQL row-level security provides tenant-scoped access.
+- Authentication remains SQLite-backed.
+- Cross-tenant access and unauthorized modifications are tested.
+
+The SQLite workspace remains available. This is not a complete production migration.
+
+## Sprint 16 — Secure AI explanation foundation
+
+The PostgreSQL assessment API now supports structured explanation drafts.
+
+- **16A:** Structured explanations from deterministic CEC/FSW assessments.
+- **16B:** Local mock explanation provider.
+- **16C:** Privacy-bounded AI payloads with validated screening results and evidence counts.
+- **16D:** Immutable provider configuration, controlled factory, and HTTP 503 error handling.
+
+Endpoint:
+
+`GET /v1/postgres-pilot/cases/{case_id}/assessments/{assessment_id}/explanation`
+
+External AI inference is disabled. The local provider makes no paid LLM calls.
+Drafts require licensed professional review and are not legal advice.
+
+## Current development status
+
+- Completed: Sprints 1–16.
+- Regression baseline: **201 tests passed**.
+- In development: Sprint 17 — professional review workflow.
+- Environment: Local development, fictional applicant data only.
+
+**Not production-ready.** Real applicant information must not be used until
+appropriate security, privacy, compliance, and professional oversight
+requirements are satisfied.
+
+Run all tests with `python -m pytest -q`.
