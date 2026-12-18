@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from fastapi import APIRouter, Depends, HTTPException, Query
 from .security import require_identity, require_role
+from .review_models import CreateReviewRequest
 from .workspace import CaseInput, CaseUpdate, DocumentInput, DocumentUpdate, require_consent
 from .postgres_adapter import PostgresRLSAdapter, validated_tenant_id
 from .models import ApplicantProfile
@@ -438,4 +439,114 @@ def explain_postgres_assessment(
         'case_version': snapshot['case_version'],
         'explanation': explanation.model_dump(mode='json'),
         'draft': draft.model_dump(mode='json'),
+    }
+
+
+# Sprint 17B: professional review drafts
+
+@router.post(
+    '/cases/{case_id}/assessments/{assessment_id}/reviews',
+    status_code=201,
+)
+def create_postgres_review(
+    case_id: str,
+    assessment_id: str,
+    body: CreateReviewRequest,
+    identity=Depends(require_identity),
+):
+    from .ai_explanation import prepare_explanation
+    from .ai_payload import build_safe_ai_payload
+    from .ai_factory import get_ai_provider
+    from .unified import UnifiedAssessment
+    from pydantic import ValidationError
+
+    require_role(identity, 'admin', 'reviewer')
+
+    try:
+        assessment_uuid = str(UUID(assessment_id))
+    except (ValueError, TypeError):
+        raise HTTPException(404, 'Assessment not found') from None
+
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        case = _visible_case(conn, case_id, identity)
+
+        row = conn.execute(
+            """
+            SELECT result_json
+            FROM tenant_app.assessments
+            WHERE id = %s AND case_id = %s
+            """,
+            (assessment_uuid, case[0]),
+        ).fetchone()
+
+        if row is None:
+            raise HTTPException(404, 'Assessment not found')
+
+        try:
+            snapshot = row[0]
+            assessment = UnifiedAssessment.model_validate(
+                snapshot['assessment']
+            )
+            explanation = prepare_explanation(assessment)
+            safe_payload = build_safe_ai_payload(explanation)
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(
+                500, 'Stored assessment snapshot is invalid'
+            ) from None
+
+        try:
+            provider = get_ai_provider()
+            draft = provider.generate(safe_payload)
+        except (ValidationError, RuntimeError):
+            raise HTTPException(
+                503, 'AI explanation service unavailable'
+            ) from None
+
+        review_id = str(uuid4())
+        event_id = str(uuid4())
+
+        frozen_explanation = {
+            'explanation': explanation.model_dump(mode='json'),
+            'draft': draft.model_dump(mode='json'),
+        }
+
+        conn.execute(
+            """
+            INSERT INTO tenant_app.assessment_reviews
+                (tenant_id, id, assessment_id, status, explanation_json, reviewer_notes)
+            VALUES (%s, %s, %s, 'draft', %s::jsonb, %s)
+            """,
+            (
+                _tenant(identity),
+                review_id,
+                assessment_uuid,
+                json.dumps(frozen_explanation),
+                body.reviewer_notes,
+            ),
+        )
+
+        conn.execute(
+            """
+            INSERT INTO tenant_app.assessment_review_events
+                (tenant_id, id, review_id, actor_id,
+                 from_status, to_status, notes)
+            VALUES (%s, %s, %s, %s, NULL, 'draft', %s)
+            """,
+            (
+                _tenant(identity),
+                event_id,
+                review_id,
+                identity['id'],
+                body.reviewer_notes,
+            ),
+        )
+
+    return {
+        'id': review_id,
+        'case_id': str(case[0]),
+        'assessment_id': assessment_uuid,
+        'status': 'draft',
+        'version': 1,
+        'reviewer_notes': body.reviewer_notes,
+        'explanation': frozen_explanation,
     }
