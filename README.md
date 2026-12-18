@@ -341,3 +341,29 @@ docker compose -f compose.postgres.yaml down
 ```
 
 **Do not use `down -v`** unless deliberately discarding this lab database. Next sprint should map the existing SQLite schema and implement controlled migration, application database adapter, transaction-scoped tenant context, and real PostgreSQL integration tests.
+
+## Sprint 14A — PostgreSQL adapter laboratory
+
+This is an **opt-in laboratory**, not a replacement for the SQLite workspace.
+The API does not yet use PostgreSQL for case persistence. Never use real applicant
+information or expose the PostgreSQL lab publicly.
+
+Install dependencies: `python -m pip install -r requirements.txt`.
+Start the Sprint 13 PostgreSQL lab as before. Set the lab connection URL locally
+(do not commit it):
+
+```bash
+read -rsp 'Postgres lab password: ' PG_LAB_PASSWORD; echo
+export SPRINT14_LAB_DATABASE_URL="postgresql://postgres:${PG_LAB_PASSWORD}@127.0.0.1:5433/immigration_rls_lab"
+python -m scripts.verify_postgres_adapter
+unset SPRINT14_LAB_DATABASE_URL PG_LAB_PASSWORD
+python -m pytest -q
+```
+
+The lab uses `SET LOCAL ROLE app_runtime` because the Sprint 13 `app_runtime`
+role is `NOLOGIN`. A production integration must instead use a dedicated
+least-privileged LOGIN role, with no superuser privileges and no `BYPASSRLS`,
+and must obtain tenant identity only from validated server-side authentication.
+The `PostgresRLSAdapter` accepts a verified tenant UUID; it does not authenticate
+users itself. The pool uses one connection in the lab to prove no context leakage
+across sequential requests. Sprint 14B will integrate the full workspace schema.
