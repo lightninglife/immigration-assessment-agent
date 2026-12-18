@@ -216,3 +216,29 @@ New administrator-only endpoints:
 A case grant allows reading case details, documents, evidence, assessments, checklist, and reports. It never grants write permission. Only an administrator or the case owner can modify a case. Nonexistent or inaccessible cases return 404. Existing database schema is migrated in place; back up the SQLite file before upgrading.
 
 **Prototype warning:** Authentication is not sufficient for real client data. No tenant isolation, encryption at rest, MFA, login throttling, production-grade logging, immutable audit log, or secure deployment has been independently verified. Use fictional records only, bind Uvicorn to `127.0.0.1`, and do not expose Swagger publicly. Security event metadata is stored locally and is not tamper-proof.
+
+## Sprint 10 — Production readiness foundations (still NOT production ready)
+
+**Database schema version 10:** Existing SQLite databases are upgraded additively when the app connects. The new `login_attempts` table and `PRAGMA user_version=10` do not delete cases or users. Back up before installing. An unknown newer schema fails closed.
+
+**Online-consistent backup** (SQLite backup API, including WAL data):
+
+```bash
+python -m app.operations status
+python -m app.operations backup /mnt/d/ai_agent/backups/sprint10-before-upgrade.sqlite3
+```
+
+The backup command refuses to overwrite existing backups, verifies integrity and attempts to restrict file permissions. Keep backups outside the repo, encrypt them with a trusted OS/storage mechanism, and avoid real client data.
+
+**Restore rehearsal** (stop Uvicorn first; never overwrite the active database):
+
+```bash
+IMMIGRATION_DB_PATH=/tmp/immigration-restore-rehearsal.sqlite3 python -m app.operations restore /mnt/d/ai_agent/backups/sprint10-before-upgrade.sqlite3 --confirm
+IMMIGRATION_DB_PATH=/tmp/immigration-restore-rehearsal.sqlite3 python -m app.operations status
+```
+
+Use a unique restore path that does not already exist. Never run the restore command against an open/active database. The tool refuses to overwrite any existing database.
+
+**Login throttling:** Five unsuccessful attempts per username in a rolling 15-minute window cause HTTP 429 and a `login_rate_limited` audit event. A successful login clears that username's failure history. This is not a substitute for network/IP rate limiting, MFA, account recovery, WAF, or monitoring.
+
+**Deployment safety guard:** `IMMIGRATION_ENV` must be `development`; setting `production` deliberately prevents startup. All APIs, including the stateless assessment endpoints, remain unsuitable for public deployment or real client PII. Use `--host 127.0.0.1`, keep Swagger local, and do not set up internet exposure. Encryption at rest, MFA, audit integrity, data retention/deletion, TLS, tenant isolation, disaster recovery and independent security assessment remain open work.

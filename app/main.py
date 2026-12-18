@@ -1,3 +1,7 @@
+import os
+if os.getenv('IMMIGRATION_ENV', 'development').lower() != 'development':
+    raise RuntimeError('Production deployment is intentionally blocked until security review and deployment controls are complete')
+
 from fastapi import FastAPI
 from .models import ApplicantProfile, IntakeResponse
 from .intake import next_questions
