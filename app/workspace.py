@@ -65,6 +65,11 @@ def connection():
     columns = {r[1] for r in conn.execute('PRAGMA table_info(cases)')}
     if 'owner_id' not in columns:
         conn.execute('ALTER TABLE cases ADD COLUMN owner_id TEXT')
+    if 'tenant_id' not in columns:
+        conn.execute('ALTER TABLE cases ADD COLUMN tenant_id TEXT')
+    if conn.execute('SELECT 1 FROM cases WHERE tenant_id IS NULL LIMIT 1').fetchone():
+        conn.execute('UPDATE cases SET tenant_id=? WHERE tenant_id IS NULL', (__import__('app.security',fromlist=['DEFAULT_TENANT']).DEFAULT_TENANT,))
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_cases_tenant ON cases(tenant_id)')
     try:
         yield conn
         conn.commit()
@@ -103,6 +108,8 @@ def get_case_row(conn, case_id, identity=None):
     row = conn.execute('SELECT * FROM cases WHERE id=?', (case_id,)).fetchone()
     if row is None:
         raise HTTPException(404, 'Case not found')
+    if identity is not None and row['tenant_id'] != identity.get('tenant_id', __import__('app.security',fromlist=['DEFAULT_TENANT']).DEFAULT_TENANT):
+        raise HTTPException(404, 'Case not found')
     if identity is not None and identity['role'] != 'admin' and row['owner_id'] != identity['id']:
         grant = conn.execute('SELECT 1 FROM case_grants WHERE case_id=? AND user_id=?', (case_id, identity['id'])).fetchone()
         if not grant:
@@ -128,14 +135,14 @@ def create_case(body: CaseInput, identity=Depends(require_identity)):
         conn.execute('INSERT INTO cases(id,applicant_id,profile_json,fsw_json,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
                      (case_id, body.profile.applicant_id, body.profile.model_dump_json(),
                       body.fsw.model_dump_json(), 1, timestamp, timestamp))
-        conn.execute('UPDATE cases SET owner_id=? WHERE id=?', (identity['id'],case_id))
+        conn.execute('UPDATE cases SET owner_id=?, tenant_id=? WHERE id=?', (identity['id'],identity.get('tenant_id', __import__('app.security',fromlist=['DEFAULT_TENANT']).DEFAULT_TENANT),case_id))
         event(conn, case_id, 'case_created', {'version':1, 'actor_id':identity['id']})
         return case_view(get_case_row(conn, case_id, identity))
 
 @router.get('/cases')
 def list_cases(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), identity=Depends(require_identity)):
     with connection() as conn:
-        rows = conn.execute("SELECT id, applicant_id, version, created_at, updated_at FROM cases WHERE (? = 'admin' OR owner_id=? OR EXISTS (SELECT 1 FROM case_grants g WHERE g.case_id=cases.id AND g.user_id=?)) ORDER BY created_at DESC, id LIMIT ? OFFSET ?", (identity['role'],identity['id'],identity['id'],limit,offset)).fetchall()
+        rows = conn.execute("SELECT id, applicant_id, version, created_at, updated_at FROM cases WHERE tenant_id=? AND (? = 'admin' OR owner_id=? OR EXISTS (SELECT 1 FROM case_grants g WHERE g.case_id=cases.id AND g.user_id=?)) ORDER BY created_at DESC, id LIMIT ? OFFSET ?", (identity.get('tenant_id', __import__('app.security',fromlist=['DEFAULT_TENANT']).DEFAULT_TENANT),identity['role'],identity['id'],identity['id'],limit,offset)).fetchall()
         return {'items':[dict(r) for r in rows], 'limit':limit, 'offset':offset}
 
 @router.get('/cases/{case_id}')
@@ -373,7 +380,7 @@ def assign_case(case_id: str, body: CaseAssignment, identity=Depends(require_ide
     require_role(identity, 'admin')
     with connection() as conn:
         get_case_row(conn, case_id, identity)
-        user = conn.execute('SELECT id FROM users WHERE id=? AND active=1', (body.owner_id,)).fetchone()
+        user = conn.execute('SELECT id FROM users WHERE id=? AND tenant_id=? AND active=1', (body.owner_id,identity.get('tenant_id', __import__('app.security',fromlist=['DEFAULT_TENANT']).DEFAULT_TENANT))).fetchone()
         if user is None:
             raise HTTPException(404, 'User not found')
         conn.execute('UPDATE cases SET owner_id=? WHERE id=?', (body.owner_id, case_id))
@@ -389,7 +396,7 @@ def grant_case_access(case_id: str, body: CaseGrant, identity=Depends(require_id
     require_role(identity, 'admin')
     with connection() as conn:
         get_case_row(conn, case_id, identity)
-        user=conn.execute('SELECT id FROM users WHERE id=? AND active=1',(body.user_id,)).fetchone()
+        user=conn.execute('SELECT id FROM users WHERE id=? AND tenant_id=? AND active=1',(body.user_id,identity.get('tenant_id', __import__('app.security',fromlist=['DEFAULT_TENANT']).DEFAULT_TENANT))).fetchone()
         if not user:
             raise HTTPException(404, 'Active user not found')
         conn.execute('INSERT OR IGNORE INTO case_grants(case_id,user_id) VALUES(?,?)',(case_id,body.user_id))
@@ -402,7 +409,7 @@ def revoke_case_access(case_id: str, user_id: str, identity=Depends(require_iden
     require_role(identity,'admin')
     with connection() as conn:
         get_case_row(conn,case_id,identity)
-        conn.execute('DELETE FROM case_grants WHERE case_id=? AND user_id=?',(case_id,user_id))
+        conn.execute('DELETE FROM case_grants WHERE case_id=? AND user_id=? AND user_id IN (SELECT id FROM users WHERE tenant_id=?)',(case_id,user_id,identity.get('tenant_id', __import__('app.security',fromlist=['DEFAULT_TENANT']).DEFAULT_TENANT)))
         event(conn,case_id,'access_revoked',{'actor_id':identity['id'],'user_id':user_id})
         security_event(conn,'case_access_revoked',identity['id'],case_id)
         return {'status':'revoked'}
