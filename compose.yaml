@@ -1,0 +1,24 @@
+# For fictional test data on a single developer machine only.
+services:
+  immigration-agent:
+    build: .
+    image: immigration-agent:local-sprint11
+    ports:
+      - "127.0.0.1:8002:8000"
+    environment:
+      IMMIGRATION_ENV: development
+      IMMIGRATION_DB_PATH: /app/data/workspace.sqlite3
+    volumes:
+      - immigration_dev_data:/app/data
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,noexec,size=32m
+    pids_limit: 128
+    mem_limit: 512m
+volumes:
+  immigration_dev_data:
