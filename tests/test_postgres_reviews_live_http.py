@@ -123,6 +123,56 @@ def create_review_fixture():
 
     return tenant_id, case_id, assessment_id, review_id
 
+def create_additional_review_fixtures(tenant_id, case_id, count=3):
+    """Add fictional draft reviews under an existing test case."""
+    from uuid import UUID, uuid4
+
+    tenant_id = str(UUID(tenant_id))
+    case_id = str(UUID(case_id))
+
+    records = [
+        (str(uuid4()), str(uuid4()))
+        for _ in range(count)
+    ]
+
+    statements = ["BEGIN;"]
+
+    # Create assessments using the fixture administrator.
+    for assessment_id, _ in records:
+        statements.append(f"""
+            INSERT INTO tenant_app.assessments (
+                tenant_id, id, case_id, result_json
+            )
+            VALUES (
+                '{tenant_id}', '{assessment_id}', '{case_id}',
+                '{{}}'::jsonb
+            );
+        """)
+
+    # Create reviews under the same restricted runtime role
+    # used by the existing live PostgreSQL fixture.
+    statements.extend([
+        "SET LOCAL ROLE app_runtime;",
+        f"SELECT set_config('app.tenant_id', '{tenant_id}', true);",
+        "SELECT set_config('app.actor_id', 'fictional-reviewer-001', true);",
+    ])
+
+    for assessment_id, review_id in records:
+        statements.append(f"""
+            INSERT INTO tenant_app.assessment_reviews (
+                tenant_id, id, assessment_id, explanation_json
+            )
+            VALUES (
+                '{tenant_id}', '{review_id}', '{assessment_id}',
+                '{{}}'::jsonb
+            );
+        """)
+
+    statements.append("COMMIT;")
+    run_admin_sql(chr(10).join(statements))
+    return records
+
+
 @pytest.mark.skipif(
     os.getenv("IMMIGRATION_PG_LIVE_TESTS") != "1",
     reason="Live PostgreSQL integration tests are opt-in",
@@ -712,6 +762,231 @@ def test_live_http_review_transition():
         """)
 
         assert isolated_event_count == "3"
+
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(require_identity, None)
+        else:
+            app.dependency_overrides[require_identity] = previous
+
+        if tenant_id is not None:
+            cleanup_review_fixture(tenant_id)
+
+        cached_adapter = workspace.adapter
+        if hasattr(cached_adapter, "cache_clear"):
+            cached = cached_adapter.cache_info()
+            if cached.currsize:
+                cached_adapter().pool.close()
+            cached_adapter.cache_clear()
+
+
+@pytest.mark.skipif(
+    os.getenv("IMMIGRATION_PG_LIVE_TESTS") != "1",
+    reason="Live PostgreSQL integration tests are opt-in",
+)
+def test_live_http_dashboard_multiple_reviews():
+    """Verify dashboard counts and pagination across fictional reviews."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.security import require_identity
+    from app import postgres_workspace as workspace
+
+    tenant_id = None
+    previous = app.dependency_overrides.get(require_identity)
+
+    try:
+        tenant_id, case_id, assessment_id, review_id = (
+            create_review_fixture()
+        )
+
+        additional = create_additional_review_fixtures(
+            tenant_id, case_id, count=3
+        )
+
+        expected_ids = {review_id}
+        expected_ids.update(item[1] for item in additional)
+
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-reviewer-001",
+            "role": "reviewer",
+            "tenant_id": tenant_id,
+        }
+
+        client = TestClient(app)
+
+        dashboard = client.get(
+            "/v1/postgres-pilot/reviews/dashboard?limit=2&offset=0"
+        )
+
+        assert dashboard.status_code == 200, dashboard.text
+        data = dashboard.json()
+
+        assert data["summary"] == {
+            "total": 4,
+            "draft": 4,
+            "in_review": 0,
+        }
+
+        assert data["queue"]["total"] == 4
+        assert data["queue"]["limit"] == 2
+        assert data["queue"]["offset"] == 0
+        assert len(data["queue"]["items"]) == 2
+
+        second_page = client.get(
+            "/v1/postgres-pilot/reviews/dashboard?limit=2&offset=2"
+        )
+
+        assert second_page.status_code == 200, second_page.text
+
+        second = second_page.json()
+        assert second["summary"] == data["summary"]
+        assert second["queue"]["total"] == 4
+        assert len(second["queue"]["items"]) == 2
+
+        observed_ids = {
+            item["id"]
+            for item in (
+                data["queue"]["items"] + second["queue"]["items"]
+            )
+        }
+
+        assert observed_ids == expected_ids
+
+        # Sprint 20H: transition two reviews through the real API.
+        in_review_assessment, in_review_id = additional[0]
+        approved_assessment, approved_id = additional[1]
+
+        def transition(assessment, review, status, version):
+            return client.post(
+                f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+                f"{assessment}/reviews/{review}/transition",
+                json={
+                    "status": status,
+                    "expected_version": version,
+                },
+            )
+
+        started = transition(
+            in_review_assessment, in_review_id, "in_review", 1
+        )
+        assert started.status_code == 200, started.text
+
+        approval_started = transition(
+            approved_assessment, approved_id, "in_review", 1
+        )
+        assert approval_started.status_code == 200, approval_started.text
+
+        approved = transition(
+            approved_assessment, approved_id, "approved", 2
+        )
+        assert approved.status_code == 200, approved.text
+
+        mixed = client.get("/v1/postgres-pilot/reviews/dashboard")
+        assert mixed.status_code == 200, mixed.text
+
+        mixed_data = mixed.json()
+        assert mixed_data["summary"] == {
+            "total": 3,
+            "draft": 2,
+            "in_review": 1,
+        }
+
+        assert mixed_data["queue"]["total"] == 3
+
+        pending_items = mixed_data["queue"]["items"]
+        pending_ids = {item["id"] for item in pending_items}
+
+        assert pending_ids == expected_ids - {approved_id}
+        assert approved_id not in pending_ids
+
+        statuses = {item["id"]: item["status"] for item in pending_items}
+        assert statuses[in_review_id] == "in_review"
+        assert sum(status == "draft" for status in statuses.values()) == 2
+
+        # Sprint 20H: pagination boundaries after status transitions.
+        first_page = client.get(
+            "/v1/postgres-pilot/reviews/dashboard?limit=2&offset=0"
+        )
+        last_page = client.get(
+            "/v1/postgres-pilot/reviews/dashboard?limit=2&offset=2"
+        )
+        beyond_end = client.get(
+            "/v1/postgres-pilot/reviews/dashboard?limit=2&offset=10"
+        )
+
+        for response in (first_page, last_page, beyond_end):
+            assert response.status_code == 200, response.text
+            assert response.json()["summary"] == mixed_data["summary"]
+            assert response.json()["queue"]["total"] == 3
+
+        first_items = first_page.json()["queue"]["items"]
+        last_items = last_page.json()["queue"]["items"]
+
+        assert len(first_items) == 2
+        assert len(last_items) == 1
+        assert beyond_end.json()["queue"]["items"] == []
+
+        paginated_ids = {
+            item["id"] for item in first_items + last_items
+        }
+        assert paginated_ids == pending_ids
+
+        # Sprint 20H: non-owner reviewers cannot see these reviews.
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-non-owner-reviewer",
+            "role": "reviewer",
+            "tenant_id": tenant_id,
+        }
+
+        non_owner = client.get("/v1/postgres-pilot/reviews/dashboard")
+        assert non_owner.status_code == 200, non_owner.text
+        assert non_owner.json()["summary"] == {
+            "total": 0,
+            "draft": 0,
+            "in_review": 0,
+        }
+        assert non_owner.json()["queue"]["total"] == 0
+        assert non_owner.json()["queue"]["items"] == []
+
+        # A reviewer from another tenant must see no records.
+        from uuid import uuid4
+
+        other_tenant_id = str(uuid4())
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-other-tenant-reviewer",
+            "role": "reviewer",
+            "tenant_id": other_tenant_id,
+        }
+
+        other_tenant = client.get(
+            "/v1/postgres-pilot/reviews/dashboard"
+        )
+        assert other_tenant.status_code == 200, other_tenant.text
+        assert other_tenant.json()["summary"] == {
+            "total": 0,
+            "draft": 0,
+            "in_review": 0,
+        }
+        assert other_tenant.json()["queue"]["total"] == 0
+        assert other_tenant.json()["queue"]["items"] == []
+
+        # An administrator within the original tenant sees its queue.
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-admin-001",
+            "role": "admin",
+            "tenant_id": tenant_id,
+        }
+
+        admin_dashboard = client.get(
+            "/v1/postgres-pilot/reviews/dashboard"
+        )
+        assert admin_dashboard.status_code == 200, admin_dashboard.text
+        assert admin_dashboard.json()["summary"] == mixed_data["summary"]
+        assert admin_dashboard.json()["queue"]["total"] == 3
+        assert {
+            item["id"]
+            for item in admin_dashboard.json()["queue"]["items"]
+        } == pending_ids
 
     finally:
         if previous is None:
