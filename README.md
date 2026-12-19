@@ -738,16 +738,51 @@ Validation:
 
 No database migration or additional dependency was required. Fictional test data only.
 
+## Sprint 20R — Review audit-history UTC date filtering
+
+Extended the tenant-scoped review audit-history endpoint:
+
+`GET /v1/postgres-pilot/cases/{case_id}/assessments/{assessment_id}/reviews/{review_id}/history`
+
+Optional query parameters:
+
+- `from_date`: Inclusive UTC calendar date in `YYYY-MM-DD` format.
+- `to_date`: Inclusive UTC calendar date in `YYYY-MM-DD` format.
+- `limit`: Page size, from 1 to 100 (default 50).
+- `offset`: Number of matching events to skip (default 0).
+
+Date filtering uses UTC midnight boundaries: `created_at >= from_date`
+and `created_at < the day after to_date`. The maximum supported date,
+`9999-12-31`, has no upper timestamp bound.
+
+Both the paginated event query and `total` count use identical date
+filters. The `total` field therefore counts all matching events,
+independently of pagination.
+
+Malformed dates and reversed date ranges return HTTP 422. Existing
+tenant isolation, case ownership, review association, and role-based
+authorization remain enforced before audit events are retrieved.
+
+Validation:
+
+- Standard regression: **237 passed, 5 skipped, 1 warning**.
+- Live PostgreSQL integration: **5 passed, 5 warnings**.
+- Additional unit test verifies UTC midnight query boundaries.
+
+No database migration or additional dependency was required.
+Fictional test data only.
+
 ## Current development status
 
-- Completed and merged: Sprints 1–19 and Sprints 20A–20P.
-- Latest completed sprint: **20P — Audit-history pagination security hardening**.
-- Latest merged pull request: **#31**.
-- Main branch: synchronized through commit `a8a2ab2`.
-- Standard regression baseline: **236 passed, 5 skipped, 1 warning**.
-- Live PostgreSQL integration tests: **5 passed, 5 warnings** when explicitly enabled.
-- Current development: Sprint 20Q — total-count tests passed; pending pull request and merge.
-- Next: Sprint 20R — scope to be determined.
+- Completed and merged: Sprints 1–19 and Sprints 20A–20Q.
+- Latest merged sprint: **20Q — Review audit-history total count**.
+- Latest merged pull request: **#32**.
+- Main branch: synchronized through commit `c0ece0a`.
+- Standard regression baseline: **237 passed, 5 skipped, 1 warning**.
+- Live PostgreSQL integration: **5 passed, 5 warnings** when explicitly enabled.
+- Current development: **Sprint 20R — UTC date filtering**, validated and pending pull request.
+- Next planned: **Sprint 20S — Authorized audit-history CSV export**.
+- Final planned Sprint 20 milestone: **20T — Security and regression hardening**.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until appropriate security, privacy, compliance, and professional oversight requirements are satisfied.
