@@ -3,6 +3,8 @@
 Only fictional data. Authentication remains SQLite-backed; verified identity supplies
 server-side tenant UUID. RLS applies to all pilot case operations.
 """
+
+from typing import Literal
 import json
 import hashlib
 import os
@@ -547,6 +549,7 @@ def create_postgres_review(
 def list_postgres_review_queue(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    status: Literal['draft', 'in_review'] | None = Query(None),
     identity=Depends(require_identity),
 ):
     require_role(identity, 'admin', 'reviewer')
@@ -564,11 +567,12 @@ def list_postgres_review_queue(
               ON c.id = a.case_id
              AND c.tenant_id = a.tenant_id
             WHERE r.status IN ('draft', 'in_review')
+              AND (%s::text IS NULL OR r.status = %s)
               AND (%s = 'admin' OR c.owner_id = %s)
             ORDER BY r.created_at DESC, r.id DESC
             LIMIT %s OFFSET %s
             """,
-            (identity['role'], identity['id'], limit, offset),
+            (status, status, identity['role'], identity['id'], limit, offset),
         ).fetchall()
 
     return {

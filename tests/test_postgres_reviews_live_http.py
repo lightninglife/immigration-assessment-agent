@@ -173,6 +173,28 @@ def test_live_http_review_transition():
         assert queued["updated_at"]
         assert "explanation" not in queued
 
+        # Sprint 20C: filter draft reviews.
+        draft_filter = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue?status=draft"
+        )
+        assert draft_filter.status_code == 200, draft_filter.text
+        assert [item["id"] for item in draft_filter.json()["items"]] == [
+            review_id
+        ]
+
+        empty_in_review_filter = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue?status=in_review"
+        )
+        assert empty_in_review_filter.status_code == 200
+        assert empty_in_review_filter.json()["items"] == []
+
+        for invalid_status in ("approved", "invalid", ""):
+            response = TestClient(app).get(
+                "/v1/postgres-pilot/reviews/queue",
+                params={"status": invalid_status},
+            )
+            assert response.status_code == 422, response.text
+
         # Sprint 20B: same-tenant administrators can see reviews
         # even when they are not the case owner.
         app.dependency_overrides[require_identity] = lambda: {
@@ -319,6 +341,21 @@ def test_live_http_review_transition():
         assert in_review_items[0]["id"] == review_id
         assert in_review_items[0]["status"] == "in_review"
         assert in_review_items[0]["version"] == 2
+
+        # Sprint 20C: status filters follow workflow transitions.
+        in_review_filter = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue?status=in_review"
+        )
+        assert in_review_filter.status_code == 200, in_review_filter.text
+        assert [item["id"] for item in in_review_filter.json()["items"]] == [
+            review_id
+        ]
+
+        no_drafts = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue?status=draft"
+        )
+        assert no_drafts.status_code == 200, no_drafts.text
+        assert no_drafts.json()["items"] == []
 
         events = run_admin_sql(f"""
             SELECT COALESCE(from_status, 'NULL'), to_status
