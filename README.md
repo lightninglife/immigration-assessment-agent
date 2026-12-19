@@ -690,16 +690,35 @@ Live PostgreSQL HTTP tests cover multiple pages, ordering, pagination boundaries
 
 No database migration or additional dependency was required. Fictional test data only.
 
+## Sprint 20P — Audit-history pagination security hardening
+
+Extended live PostgreSQL HTTP integration tests to verify that pagination cannot bypass existing review audit-history security controls.
+
+Security coverage includes:
+
+- Same-tenant non-owner reviewers receive HTTP 404.
+- Cross-tenant reviewers receive HTTP 404.
+- Viewer-role users receive HTTP 403.
+- Each security boundary is tested with `limit=100` and offsets of `0` and `10000`.
+- Unauthorized requests remain denied regardless of the requested pagination window.
+
+Validation:
+
+- Standard regression suite: **236 passed, 5 skipped, 1 warning**.
+- Live PostgreSQL integration suite: **5 passed, 5 warnings**.
+
+No application code, database migration, or additional dependency was required. All test data is fictional.
+
 ## Current development status
 
-- Completed and merged: Sprints 1–19 and Sprints 20A–20N.
-- Latest completed sprint: **20N — Review audit-history security hardening**.
-- Latest merged pull request: **#29**.
-- Main branch: synchronized through commit `79a7500`.
+- Completed and merged: Sprints 1–19 and Sprints 20A–20O.
+- Latest completed sprint: **20O — Review audit-history pagination**.
+- Latest merged pull request: **#30**.
+- Main branch: synchronized through commit `6d98f07`.
 - Standard regression baseline: **236 passed, 5 skipped, 1 warning**.
 - Live PostgreSQL integration tests: **5 passed, 5 warnings** when explicitly enabled.
-- Current development: Sprint 20O — pagination tests passed; pending pull request and merge.
-- Next: Sprint 20P — scope to be determined.
+- Current development: Sprint 20P — security tests passed; pending pull request and merge.
+- Next: Sprint 20Q — scope to be determined.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until appropriate security, privacy, compliance, and professional oversight requirements are satisfied.
