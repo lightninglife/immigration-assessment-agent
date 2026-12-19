@@ -281,6 +281,14 @@ def test_live_http_review_transition():
 
         assert unchanged_event_count == "3"
 
+        # Sprint 19C: malformed assessment IDs must return 404.
+        malformed_list = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            "not-a-valid-uuid/reviews"
+        )
+
+        assert malformed_list.status_code == 404, malformed_list.text
+
         # Sprint 19B: an unrelated assessment ID must return 404.
         from uuid import uuid4
 
@@ -292,6 +300,16 @@ def test_live_http_review_transition():
         )
 
         assert mismatched_list.status_code == 404, mismatched_list.text
+
+        # Sprint 19C: an assessment cannot be listed under another case.
+        unrelated_case_id = str(uuid4())
+
+        wrong_case_list = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{unrelated_case_id}/assessments/"
+            f"{assessment_id}/reviews"
+        )
+
+        assert wrong_case_list.status_code == 404, wrong_case_list.text
 
         # Sprint 19B: a same-tenant non-owner cannot list reviews.
         app.dependency_overrides[require_identity] = lambda: {
