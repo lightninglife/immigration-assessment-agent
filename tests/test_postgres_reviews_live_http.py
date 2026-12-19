@@ -1,0 +1,466 @@
+"""Opt-in live PostgreSQL HTTP integration tests. Fictional data only."""
+
+import os
+
+import pytest
+
+
+@pytest.mark.skipif(
+    os.getenv("IMMIGRATION_PG_LIVE_TESTS") != "1",
+    reason="Live PostgreSQL integration tests are opt-in",
+)
+def test_live_postgres_configuration():
+    assert os.getenv("IMMIGRATION_PG_PILOT_ENABLED") == "1"
+    assert os.getenv("IMMIGRATION_PG_PILOT_DATABASE_URL"), (
+        "Restricted PostgreSQL pilot connection URL is required"
+    )
+
+
+def run_admin_sql(sql: str) -> str:
+    """Execute fixture SQL as PostgreSQL admin inside Docker."""
+    import subprocess
+
+    result = subprocess.run(
+        [
+            "docker", "exec", "-i",
+            "immigration-assessment-agent-postgres-rls-1",
+            "psql",
+            "-X",
+            "-v", "ON_ERROR_STOP=1",
+            "-U", "postgres",
+            "-d", "immigration_rls_lab",
+            "-t", "-A",
+        ],
+        input=sql,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    return result.stdout.strip()
+
+
+def cleanup_review_fixture(tenant_id: str) -> None:
+    """Remove only records belonging to this fictional test tenant."""
+    from uuid import UUID
+
+    tenant_id = str(UUID(tenant_id))
+
+    run_admin_sql(f"""
+        BEGIN;
+
+        DELETE FROM tenant_app.assessment_review_events
+        WHERE tenant_id = '{tenant_id}';
+
+        DELETE FROM tenant_app.assessment_reviews
+        WHERE tenant_id = '{tenant_id}';
+
+        DELETE FROM tenant_app.assessments
+        WHERE tenant_id = '{tenant_id}';
+
+        DELETE FROM tenant_app.cases
+        WHERE tenant_id = '{tenant_id}';
+
+        DELETE FROM tenant_app.tenants
+        WHERE id = '{tenant_id}';
+
+        COMMIT;
+    """)
+
+
+def create_review_fixture():
+    """Create isolated fictional records for a live review test."""
+    from uuid import uuid4
+
+    tenant_id = str(uuid4())
+    case_id = str(uuid4())
+    assessment_id = str(uuid4())
+    review_id = str(uuid4())
+
+    try:
+        run_admin_sql(f"""
+            BEGIN;
+
+            INSERT INTO tenant_app.tenants (id, name)
+            VALUES ('{tenant_id}', 'Sprint 18B Fictional Firm');
+
+            INSERT INTO tenant_app.cases (
+                tenant_id, id, applicant_id, owner_id
+            )
+            VALUES (
+                '{tenant_id}',
+                '{case_id}',
+                'fictional-review-applicant',
+                'fictional-reviewer-001'
+            );
+
+            INSERT INTO tenant_app.assessments (
+                tenant_id, id, case_id, result_json
+            )
+            VALUES (
+                '{tenant_id}',
+                '{assessment_id}',
+                '{case_id}',
+                '{{}}'::jsonb
+            );
+
+            SET LOCAL ROLE app_runtime;
+
+            SELECT set_config('app.tenant_id', '{tenant_id}', true);
+            SELECT set_config('app.actor_id', 'fictional-reviewer-001', true);
+
+            INSERT INTO tenant_app.assessment_reviews (
+                tenant_id, id, assessment_id, explanation_json
+            )
+            VALUES (
+                '{tenant_id}',
+                '{review_id}',
+                '{assessment_id}',
+                '{{}}'::jsonb
+            );
+
+            COMMIT;
+        """)
+    except Exception:
+        cleanup_review_fixture(tenant_id)
+        raise
+
+    return tenant_id, case_id, assessment_id, review_id
+
+
+@pytest.mark.skipif(
+    os.getenv("IMMIGRATION_PG_LIVE_TESTS") != "1",
+    reason="Live PostgreSQL integration tests are opt-in",
+)
+def test_live_http_review_transition():
+    """Verify real HTTP transition, PostgreSQL state, and audit history."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.security import require_identity
+    from app import postgres_workspace as workspace
+
+    tenant_id = None
+    previous = app.dependency_overrides.get(require_identity)
+
+    try:
+        tenant_id, case_id, assessment_id, review_id = create_review_fixture()
+
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-reviewer-001",
+            "role": "reviewer",
+            "tenant_id": tenant_id,
+        }
+
+        # Sprint 20A: draft reviews appear in the professional queue.
+        queue_response = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue"
+        )
+
+        assert queue_response.status_code == 200, queue_response.text
+
+        queue = queue_response.json()
+        assert queue["limit"] == 50
+        assert queue["offset"] == 0
+        assert len(queue["items"]) == 1
+
+        queued = queue["items"][0]
+        assert queued["id"] == review_id
+        assert queued["case_id"] == case_id
+        assert queued["assessment_id"] == assessment_id
+        assert queued["status"] == "draft"
+        assert queued["version"] == 1
+        assert queued["created_at"]
+        assert queued["updated_at"]
+        assert "explanation" not in queued
+
+        # Sprint 20A: non-owners cannot see another reviewer's queue.
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-non-owner-reviewer",
+            "role": "reviewer",
+            "tenant_id": tenant_id,
+        }
+
+        non_owner_queue = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue"
+        )
+
+        assert non_owner_queue.status_code == 200, non_owner_queue.text
+        assert non_owner_queue.json()["items"] == []
+
+        # Sprint 20A: another tenant must see an empty queue.
+        from uuid import uuid4
+
+        other_queue_tenant_id = str(uuid4())
+
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-other-tenant-queue-reviewer",
+            "role": "reviewer",
+            "tenant_id": other_queue_tenant_id,
+        }
+
+        cross_tenant_queue = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue"
+        )
+
+        assert cross_tenant_queue.status_code == 200, (
+            cross_tenant_queue.text
+        )
+        assert cross_tenant_queue.json()["items"] == []
+
+        # Restore the case owner for subsequent workflow tests.
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-reviewer-001",
+            "role": "reviewer",
+            "tenant_id": tenant_id,
+        }
+
+        response = TestClient(app).post(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews/{review_id}/transition",
+            json={"status": "in_review", "expected_version": 1},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "in_review"
+        assert response.json()["version"] == 2
+
+        state = run_admin_sql(f"""
+            SELECT status, version
+            FROM tenant_app.assessment_reviews
+            WHERE tenant_id = '{tenant_id}'
+              AND id = '{review_id}';
+        """)
+        assert state == "in_review|2"
+
+        events = run_admin_sql(f"""
+            SELECT COALESCE(from_status, 'NULL'), to_status
+            FROM tenant_app.assessment_review_events
+            WHERE tenant_id = '{tenant_id}'
+              AND review_id = '{review_id}'
+            ORDER BY created_at;
+        """)
+        assert events.splitlines() == [
+            "NULL|draft",
+            "draft|in_review",
+        ]
+
+        # Approve the review through the real HTTP endpoint.
+        approval = TestClient(app).post(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews/{review_id}/transition",
+            json={
+                "status": "approved",
+                "expected_version": 2,
+                "reviewer_notes": "Fictional approval verified",
+            },
+        )
+
+        assert approval.status_code == 200, approval.text
+        assert approval.json()["status"] == "approved"
+        assert approval.json()["version"] == 3
+        assert approval.json()["reviewer_id"] == "fictional-reviewer-001"
+
+        # Sprint 20A: approved reviews must leave the pending queue.
+        approved_queue_response = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue"
+        )
+
+        assert approved_queue_response.status_code == 200, (
+            approved_queue_response.text
+        )
+
+        approved_queue = approved_queue_response.json()
+        assert approved_queue["items"] == []
+
+
+        final_state = run_admin_sql(f"""
+            SELECT status, version, reviewer_id, reviewer_notes,
+                   reviewed_at IS NOT NULL
+            FROM tenant_app.assessment_reviews
+            WHERE tenant_id = '{tenant_id}'
+              AND id = '{review_id}';
+        """)
+
+        assert final_state == (
+            "approved|3|fictional-reviewer-001|"
+            "Fictional approval verified|t"
+        )
+
+        final_events = run_admin_sql(f"""
+            SELECT COALESCE(from_status, 'NULL'), to_status
+            FROM tenant_app.assessment_review_events
+            WHERE tenant_id = '{tenant_id}'
+              AND review_id = '{review_id}'
+            ORDER BY created_at;
+        """)
+
+        assert final_events.splitlines() == [
+            "NULL|draft",
+            "draft|in_review",
+            "in_review|approved",
+        ]
+
+        # Sprint 19A: retrieve the approved review through HTTP.
+        review_list = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews"
+        )
+
+        assert review_list.status_code == 200, review_list.text
+
+        items = review_list.json()["items"]
+        assert len(items) == 1
+
+        listed = items[0]
+        assert listed["id"] == review_id
+        assert listed["case_id"] == case_id
+        assert listed["assessment_id"] == assessment_id
+        assert listed["status"] == "approved"
+        assert listed["version"] == 3
+        assert listed["reviewer_id"] == "fictional-reviewer-001"
+        assert listed["reviewer_notes"] == "Fictional approval verified"
+        assert listed["reviewed_at"] is not None
+        assert listed["created_at"]
+        assert listed["updated_at"]
+        assert "explanation" not in listed
+
+        # Reject a stale update after the review reaches version 3.
+        stale = TestClient(app).post(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews/{review_id}/transition",
+            json={
+                "status": "rejected",
+                "expected_version": 2,
+                "reviewer_notes": "Fictional stale request",
+            },
+        )
+
+        assert stale.status_code == 409, stale.text
+
+        unchanged_state = run_admin_sql(f"""
+            SELECT status, version, reviewer_notes
+            FROM tenant_app.assessment_reviews
+            WHERE tenant_id = '{tenant_id}'
+              AND id = '{review_id}';
+        """)
+
+        assert unchanged_state == (
+            "approved|3|Fictional approval verified"
+        )
+
+        unchanged_event_count = run_admin_sql(f"""
+            SELECT COUNT(*)
+            FROM tenant_app.assessment_review_events
+            WHERE tenant_id = '{tenant_id}'
+              AND review_id = '{review_id}';
+        """)
+
+        assert unchanged_event_count == "3"
+
+        # Sprint 19C: malformed assessment IDs must return 404.
+        malformed_list = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            "not-a-valid-uuid/reviews"
+        )
+
+        assert malformed_list.status_code == 404, malformed_list.text
+
+        # Sprint 19B: an unrelated assessment ID must return 404.
+        from uuid import uuid4
+
+        mismatched_assessment_id = str(uuid4())
+
+        mismatched_list = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{mismatched_assessment_id}/reviews"
+        )
+
+        assert mismatched_list.status_code == 404, mismatched_list.text
+
+        # Sprint 19C: an assessment cannot be listed under another case.
+        unrelated_case_id = str(uuid4())
+
+        wrong_case_list = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{unrelated_case_id}/assessments/"
+            f"{assessment_id}/reviews"
+        )
+
+        assert wrong_case_list.status_code == 404, wrong_case_list.text
+
+        # Sprint 19B: a same-tenant non-owner cannot list reviews.
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-non-owner-reviewer",
+            "role": "reviewer",
+            "tenant_id": tenant_id,
+        }
+
+        non_owner_list = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews"
+        )
+
+        assert non_owner_list.status_code == 404, non_owner_list.text
+
+        # A reviewer from another tenant cannot access this review.
+        from uuid import uuid4
+
+        other_tenant_id = str(uuid4())
+
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-other-tenant-reviewer",
+            "role": "reviewer",
+            "tenant_id": other_tenant_id,
+        }
+
+        cross_tenant = TestClient(app).post(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews/{review_id}/transition",
+            json={
+                "status": "rejected",
+                "expected_version": 3,
+            },
+        )
+
+        assert cross_tenant.status_code == 404, cross_tenant.text
+
+        # Sprint 19A: cross-tenant review listing must be denied.
+        cross_tenant_list = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews"
+        )
+
+        assert cross_tenant_list.status_code == 404, cross_tenant_list.text
+
+        isolated_state = run_admin_sql(f"""
+            SELECT status, version
+            FROM tenant_app.assessment_reviews
+            WHERE tenant_id = '{tenant_id}'
+              AND id = '{review_id}';
+        """)
+
+        assert isolated_state == "approved|3"
+
+        isolated_event_count = run_admin_sql(f"""
+            SELECT COUNT(*)
+            FROM tenant_app.assessment_review_events
+            WHERE tenant_id = '{tenant_id}'
+              AND review_id = '{review_id}';
+        """)
+
+        assert isolated_event_count == "3"
+
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(require_identity, None)
+        else:
+            app.dependency_overrides[require_identity] = previous
+
+        if tenant_id is not None:
+            cleanup_review_fixture(tenant_id)
+
+        cached_adapter = workspace.adapter
+        if hasattr(cached_adapter, "cache_clear"):
+            cached = cached_adapter.cache_info()
+            if cached.currsize:
+                cached_adapter().pool.close()
+            cached_adapter.cache_clear()
