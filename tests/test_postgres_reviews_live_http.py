@@ -759,6 +759,73 @@ def test_live_http_review_transition():
         assert empty_page["offset"] == 100
         assert empty_page["has_more"] is False
 
+        # Sprint 20R: UTC calendar-day filtering and filtered totals.
+        event_date = history_items[0]["created_at"][:10]
+
+        filtered_response = TestClient(app).get(
+            history_url,
+            params={
+                "from_date": event_date,
+                "to_date": event_date,
+                "limit": 2,
+                "offset": 0,
+            },
+        )
+        assert filtered_response.status_code == 200, filtered_response.text
+        filtered = filtered_response.json()
+        assert filtered["total"] == 3
+        assert len(filtered["items"]) == 2
+        assert filtered["has_more"] is True
+
+        filtered_next = TestClient(app).get(
+            history_url,
+            params={
+                "from_date": event_date,
+                "to_date": event_date,
+                "limit": 2,
+                "offset": 2,
+            },
+        )
+        assert filtered_next.status_code == 200, filtered_next.text
+        assert filtered_next.json()["total"] == 3
+        assert len(filtered_next.json()["items"]) == 1
+
+        # Sprint 20R: a date before the events excludes all events.
+        before_events = TestClient(app).get(
+            history_url,
+            params={"to_date": "2000-01-01", "limit": 1},
+        )
+        assert before_events.status_code == 200, before_events.text
+        assert before_events.json()["total"] == 0
+        assert before_events.json()["has_more"] is False
+
+        # A date after the events also excludes all events.
+        after_events = TestClient(app).get(
+            history_url,
+            params={"from_date": "9999-12-31"},
+        )
+        assert after_events.status_code == 200, after_events.text
+        assert after_events.json()["total"] == 0
+        assert after_events.json()["items"] == []
+
+        no_match = TestClient(app).get(
+            history_url,
+            params={"to_date": "2000-01-01"},
+        )
+        assert no_match.status_code == 200, no_match.text
+        assert no_match.json()["total"] == 0
+        assert no_match.json()["items"] == []
+
+        for params in [
+            {"from_date": "not-a-date"},
+            {"to_date": "2026-99-99"},
+            {"from_date": "2026-12-20", "to_date": "2026-12-19"},
+        ]:
+            invalid_date = TestClient(app).get(
+                history_url, params=params
+            )
+            assert invalid_date.status_code == 422, invalid_date.text
+
         # Sprint 20N: malformed audit-history identifiers return 404.
         malformed_history_urls = [
             (

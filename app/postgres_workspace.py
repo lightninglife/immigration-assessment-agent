@@ -9,7 +9,7 @@ import json
 import hashlib
 import os
 from uuid import UUID, uuid4
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from fastapi import APIRouter, Depends, HTTPException, Query
 from .security import require_identity, require_role
@@ -838,9 +838,23 @@ def get_postgres_review_history(
     review_id: str,
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    from_date: date | None = Query(default=None),
+    to_date: date | None = Query(default=None),
     identity=Depends(require_identity),
 ):
     require_role(identity, 'admin', 'reviewer')
+
+    if from_date and to_date and from_date > to_date:
+        raise HTTPException(422, 'from_date must not exceed to_date')
+
+    start_at = (
+        datetime.combine(from_date, time.min, timezone.utc)
+        if from_date else None
+    )
+    end_before = (
+        datetime.combine(to_date + timedelta(days=1), time.min, timezone.utc)
+        if to_date and to_date < date.max else None
+    )
 
     try:
         assessment_uuid = str(UUID(assessment_id))
@@ -868,28 +882,42 @@ def get_postgres_review_history(
         if review is None:
             raise HTTPException(404, 'Review not found')
 
-        # Sprint 20Q: count events within the authorized tenant and review.
+        # Sprint 20R: apply identical UTC filters to count and page queries.
+        conditions = [
+            "tenant_id = %s",
+            "review_id = %s",
+        ]
+        parameters = [_tenant(identity), review_uuid]
+
+        if start_at is not None:
+            conditions.append("created_at >= %s")
+            parameters.append(start_at)
+
+        if to_date is not None and to_date < date.max:
+            conditions.append("created_at < %s")
+            parameters.append(end_before)
+
+        where_clause = " AND ".join(conditions)
+
         total = conn.execute(
-            """
+            f"""
             SELECT COUNT(*)
             FROM tenant_app.assessment_review_events
-            WHERE tenant_id = %s
-              AND review_id = %s
+            WHERE {where_clause}
             """,
-            (_tenant(identity), review_uuid),
+            parameters,
         ).fetchone()[0]
 
         rows = conn.execute(
-            """
+            f"""
             SELECT id, actor_id, from_status, to_status,
                    notes, created_at
             FROM tenant_app.assessment_review_events
-            WHERE tenant_id = %s
-              AND review_id = %s
+            WHERE {where_clause}
             ORDER BY created_at ASC, id ASC
             LIMIT %s OFFSET %s
             """,
-            (_tenant(identity), review_uuid, limit + 1, offset),
+            [*parameters, limit + 1, offset],
         ).fetchall()
 
     has_more = len(rows) > limit
