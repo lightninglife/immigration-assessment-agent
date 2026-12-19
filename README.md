@@ -524,15 +524,43 @@ developing inconsistent authorization or filtering conditions.
 No database migration or additional dependency was required.
 All tests use fictional applicant data.
 
+## Sprint 20F — Professional review dashboard summary
+
+Added a read-only PostgreSQL endpoint for professional review dashboard
+counts:
+
+`GET /v1/postgres-pilot/reviews/summary`
+
+The response contains:
+
+- `total`: all pending reviews visible to the authorized professional.
+- `draft`: pending reviews with draft status.
+- `in_review`: pending reviews currently under review.
+
+The endpoint reuses the shared review queue SQL filters introduced in
+Sprint 20E, including tenant isolation and case ownership restrictions.
+
+- Administrators can view counts across authorized cases in their tenant.
+- Reviewers can view counts only for cases they own.
+- Viewer-role requests are rejected with HTTP 403.
+- Approved reviews are excluded from pending counts.
+- No applicant profiles or explanation payloads are returned.
+
+Live PostgreSQL HTTP tests verify role restrictions, tenant isolation,
+ownership restrictions, and review status transitions.
+
+No database migration or additional dependency was required.
+All tests use fictional applicant data.
+
 ## Current development status
 
-- Completed and merged: Sprints 1–19 and Sprints 20A–20D.
-- Current development: Sprint 20E shared queue filtering, pending merge.
-- Current development branch: `feature/sprint-20e-shared-queue-filters`.
-- Main branch: integrated through Sprint 20D.
+- Completed and merged: Sprints 1–19 and Sprints 20A–20E.
+- Current development: Sprint 20F dashboard summary, pending merge.
+- Current development branch: `feature/sprint-20f-review-dashboard`.
+- Main branch: integrated through Sprint 20E.
 - Standard regression baseline: **236 passed, 2 skipped**.
 - Live PostgreSQL integration tests: **2 passed** when explicitly enabled.
-- Next: Sprint 20F — professional review dashboard preparation.
+- Next: Sprint 20G — dashboard integration and usability improvements.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until
