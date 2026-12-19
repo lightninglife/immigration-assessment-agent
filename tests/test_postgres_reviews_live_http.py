@@ -810,6 +810,15 @@ def test_live_http_review_transition():
         viewer_history = TestClient(app).get(history_url)
         assert viewer_history.status_code == 403, viewer_history.text
 
+        # Sprint 20P: pagination cannot bypass viewer-role restrictions.
+        for params in ({'limit': 100, 'offset': 0},
+                       {'limit': 100, 'offset': 10000}):
+            response = TestClient(app).get(
+                history_url,
+                params=params,
+            )
+            assert response.status_code == 403, response.text
+
         # Restore authorized reviewer identity for subsequent tests.
         app.dependency_overrides[require_identity] = lambda: {
             "id": "fictional-reviewer-001",
@@ -1006,6 +1015,16 @@ def test_live_http_review_transition():
             non_owner_history.text
         )
 
+        # Sprint 20P: pagination cannot bypass case ownership.
+        for params in ({'limit': 100, 'offset': 0},
+                       {'limit': 100, 'offset': 10000}):
+            response = TestClient(app).get(
+                f'/v1/postgres-pilot/cases/{case_id}/assessments/'
+                f'{assessment_id}/reviews/{review_id}/history',
+                params=params,
+            )
+            assert response.status_code == 404, response.text
+
         # A reviewer from another tenant cannot access this review.
         from uuid import uuid4
 
@@ -1036,6 +1055,16 @@ def test_live_http_review_transition():
         assert cross_tenant_history.status_code == 404, (
             cross_tenant_history.text
         )
+
+        # Sprint 20P: pagination cannot bypass tenant isolation.
+        for params in ({'limit': 100, 'offset': 0},
+                       {'limit': 100, 'offset': 10000}):
+            response = TestClient(app).get(
+                f'/v1/postgres-pilot/cases/{case_id}/assessments/'
+                f'{assessment_id}/reviews/{review_id}/history',
+                params=params,
+            )
+            assert response.status_code == 404, response.text
 
         # Sprint 19A: cross-tenant review listing must be denied.
         cross_tenant_list = TestClient(app).get(
