@@ -541,6 +541,55 @@ def create_postgres_review(
 
 
 
+# Sprint 20A: professional review queue
+
+@router.get('/reviews/queue')
+def list_postgres_review_queue(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    identity=Depends(require_identity),
+):
+    require_role(identity, 'admin', 'reviewer')
+
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        rows = conn.execute(
+            """
+            SELECT r.id, c.id, a.id, r.status, r.version,
+                   r.reviewer_id, r.created_at, r.updated_at
+            FROM tenant_app.assessment_reviews AS r
+            JOIN tenant_app.assessments AS a
+              ON a.id = r.assessment_id
+             AND a.tenant_id = r.tenant_id
+            JOIN tenant_app.cases AS c
+              ON c.id = a.case_id
+             AND c.tenant_id = a.tenant_id
+            WHERE r.status IN ('draft', 'in_review')
+              AND (%s = 'admin' OR c.owner_id = %s)
+            ORDER BY r.created_at DESC, r.id DESC
+            LIMIT %s OFFSET %s
+            """,
+            (identity['role'], identity['id'], limit, offset),
+        ).fetchall()
+
+    return {
+        'items': [
+            {
+                'id': str(row[0]),
+                'case_id': str(row[1]),
+                'assessment_id': str(row[2]),
+                'status': row[3],
+                'version': row[4],
+                'reviewer_id': row[5],
+                'created_at': row[6].isoformat(),
+                'updated_at': row[7].isoformat(),
+            }
+            for row in rows
+        ],
+        'limit': limit,
+        'offset': offset,
+    }
+
+
 # Sprint 19A: read-only professional review listing
 
 @router.get('/cases/{case_id}/assessments/{assessment_id}/reviews')

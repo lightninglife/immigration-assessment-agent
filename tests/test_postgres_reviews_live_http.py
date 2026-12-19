@@ -151,6 +151,69 @@ def test_live_http_review_transition():
             "tenant_id": tenant_id,
         }
 
+        # Sprint 20A: draft reviews appear in the professional queue.
+        queue_response = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue"
+        )
+
+        assert queue_response.status_code == 200, queue_response.text
+
+        queue = queue_response.json()
+        assert queue["limit"] == 50
+        assert queue["offset"] == 0
+        assert len(queue["items"]) == 1
+
+        queued = queue["items"][0]
+        assert queued["id"] == review_id
+        assert queued["case_id"] == case_id
+        assert queued["assessment_id"] == assessment_id
+        assert queued["status"] == "draft"
+        assert queued["version"] == 1
+        assert queued["created_at"]
+        assert queued["updated_at"]
+        assert "explanation" not in queued
+
+        # Sprint 20A: non-owners cannot see another reviewer's queue.
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-non-owner-reviewer",
+            "role": "reviewer",
+            "tenant_id": tenant_id,
+        }
+
+        non_owner_queue = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue"
+        )
+
+        assert non_owner_queue.status_code == 200, non_owner_queue.text
+        assert non_owner_queue.json()["items"] == []
+
+        # Sprint 20A: another tenant must see an empty queue.
+        from uuid import uuid4
+
+        other_queue_tenant_id = str(uuid4())
+
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-other-tenant-queue-reviewer",
+            "role": "reviewer",
+            "tenant_id": other_queue_tenant_id,
+        }
+
+        cross_tenant_queue = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue"
+        )
+
+        assert cross_tenant_queue.status_code == 200, (
+            cross_tenant_queue.text
+        )
+        assert cross_tenant_queue.json()["items"] == []
+
+        # Restore the case owner for subsequent workflow tests.
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-reviewer-001",
+            "role": "reviewer",
+            "tenant_id": tenant_id,
+        }
+
         response = TestClient(app).post(
             f"/v1/postgres-pilot/cases/{case_id}/assessments/"
             f"{assessment_id}/reviews/{review_id}/transition",
@@ -196,6 +259,19 @@ def test_live_http_review_transition():
         assert approval.json()["status"] == "approved"
         assert approval.json()["version"] == 3
         assert approval.json()["reviewer_id"] == "fictional-reviewer-001"
+
+        # Sprint 20A: approved reviews must leave the pending queue.
+        approved_queue_response = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue"
+        )
+
+        assert approved_queue_response.status_code == 200, (
+            approved_queue_response.text
+        )
+
+        approved_queue = approved_queue_response.json()
+        assert approved_queue["items"] == []
+
 
         final_state = run_admin_sql(f"""
             SELECT status, version, reviewer_id, reviewer_notes,
