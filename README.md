@@ -588,21 +588,82 @@ The standard regression suite passes with 236 tests and 2 skips.
 No database migration or additional dependency was required.
 All tests use fictional applicant data.
 
+## Sprint 20H — Multi-review dashboard integration tests
+
+Expanded live PostgreSQL HTTP integration coverage for the professional review dashboard, including scenarios involving multiple reviews.
+
+- Added 275 lines of integration tests.
+- No application code or database migration changes.
+- Uses fictional test data.
+
+## Sprint 20I — Multi-case reviewer isolation
+
+Expanded live PostgreSQL HTTP integration tests to verify reviewer isolation across multiple cases.
+
+- Added 290 lines of integration tests.
+- Focused on case ownership and reviewer access boundaries.
+- No application code or database migration changes.
+
+## Sprint 20J — Two-tenant review isolation
+
+Expanded live PostgreSQL HTTP integration tests for review isolation across two populated tenants.
+
+- Added 174 lines of integration tests.
+- Strengthened verification of PostgreSQL tenant isolation.
+- No application code or database migration changes.
+
+## Sprint 20K — Cross-tenant review integrity
+
+Added live PostgreSQL integration assertions verifying that denied cross-tenant review operations do not modify review state or audit history.
+
+- Added 19 lines of integration tests.
+- Strengthened review workflow integrity coverage.
+- No application code or database migration changes.
+
+## Sprint 20L — Invalid review transition integrity
+
+Added live PostgreSQL integration assertions for invalid review status transitions.
+
+- Verified that an approved review cannot transition backward to `in_review`.
+- Verified HTTP 409 responses and preservation of review state, version, reviewer notes, and audit-event count.
+- Added 33 lines of integration tests.
+- No application code or database migration changes.
+
+## Sprint 20M — Tenant-scoped review audit history API
+
+Added a read-only PostgreSQL endpoint for professional review audit history:
+
+`GET /v1/postgres-pilot/cases/{case_id}/assessments/{assessment_id}/reviews/{review_id}/history`
+
+The endpoint returns review, case, and assessment identifiers, plus chronological audit events containing:
+
+- Event ID and actor ID.
+- Previous and new review statuses.
+- Audit notes and creation timestamp.
+
+Security and integrity safeguards:
+
+- Requires an authenticated administrator or reviewer.
+- Enforces case ownership for reviewers.
+- Uses PostgreSQL Row-Level Security and an explicit tenant filter.
+- Returns HTTP 404 for inaccessible cases or reviews.
+- Does not modify review state or audit history.
+
+Live PostgreSQL HTTP tests verify authorized retrieval, event ordering, actor attribution, same-tenant non-owner denial, and cross-tenant denial.
+
+No database migration or additional dependency was required.
+
 ## Current development status
 
-- Completed and merged: Sprints 1–19 and Sprints 20A–20F.
-- Current development: Sprint 20G combined dashboard, pending merge.
-- Current development branch: `feature/sprint-20g-dashboard-integration`.
-- Main branch: integrated through Sprint 20F.
-- Standard regression baseline: **236 passed, 2 skipped**.
-- Live PostgreSQL integration tests: **2 passed** when explicitly enabled.
-- Next: Sprint 20H — scope to be determined.
+- Completed and merged: Sprints 1–19 and Sprints 20A–20M.
+- Latest completed sprint: **20M — Tenant-scoped review audit history API**.
+- Latest merged pull request: **#28**.
+- Main branch: synchronized through commit `7d1df8d`.
+- Standard regression baseline: **236 passed, 5 skipped, 1 warning**.
+- Live PostgreSQL integration tests: **5 passed, 5 warnings** when explicitly enabled.
+- Next: Sprint 20N — scope to be determined.
 - Environment: Local development, fictional applicant data only.
 
-**Not production-ready.** Real applicant information must not be used until
-appropriate security, privacy, compliance, and professional oversight
-requirements are satisfied.
+**Not production-ready.** Real applicant information must not be used until appropriate security, privacy, compliance, and professional oversight requirements are satisfied.
 
-Run standard tests with `python -m pytest -q`.
-Live PostgreSQL tests require the explicitly enabled pilot configuration
-and restricted database credentials.
+Run standard tests with `python -m pytest -q`. Live PostgreSQL tests require the explicitly enabled pilot configuration and restricted database credentials.
