@@ -464,14 +464,34 @@ review queue.
 Tests use fictional records and the restricted PostgreSQL pilot login.
 No production API or database schema changes were required.
 
+## Sprint 20C — Review queue status filtering
+
+Added optional status filtering to the PostgreSQL professional review queue.
+
+- `GET /v1/postgres-pilot/reviews/queue` returns pending reviews.
+- `?status=draft` returns draft reviews only.
+- `?status=in_review` returns reviews currently in progress.
+- Unsupported status values return HTTP 422.
+- Existing `limit` and `offset` pagination remains available.
+- Existing tenant isolation, role authorization, and case ownership
+  restrictions remain enforced.
+- Approved reviews remain excluded from the pending queue.
+
+Live PostgreSQL HTTP integration tests cover valid and invalid filters,
+including changes from draft to in_review.
+
+No database schema migration or additional dependency was required.
+All tests use fictional applicant data.
+
 ## Current development status
 
-- Completed: Sprints 1–19 and Sprint 20A; Sprint 20B tests verified on the development branch.
-- Current development branch: `feature/sprint-20b-review-queue-tests`.
-- Main branch: integrated through Sprint 20A.
+- Completed and merged: Sprints 1–19 and Sprints 20A–20B.
+- Current development: Sprint 20C status filtering, pending merge.
+- Current development branch: `feature/sprint-20c-review-queue`.
+- Main branch: integrated through Sprint 20B.
 - Standard regression baseline: **236 passed, 2 skipped**.
 - Live PostgreSQL integration tests: **2 passed** when explicitly enabled.
-- Next: Sprint 20C — review queue enhancements and dashboard preparation.
+- Next: Sprint 20D — review queue metadata and dashboard preparation.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until
