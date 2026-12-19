@@ -483,15 +483,38 @@ including changes from draft to in_review.
 No database schema migration or additional dependency was required.
 All tests use fictional applicant data.
 
+## Sprint 20D — Review queue pagination metadata
+
+Added a `total` field to the PostgreSQL professional review queue.
+
+The response now includes:
+
+- `items`: reviews on the requested page.
+- `total`: matching authorized reviews before pagination.
+- `limit`: maximum number of items requested.
+- `offset`: number of matching items skipped.
+
+The total count respects tenant isolation, reviewer ownership,
+administrator access, and optional status filtering.
+
+A page may contain no items while `total` remains greater than zero
+when the requested offset exceeds the number of matching reviews.
+
+Live PostgreSQL HTTP tests verify counts for reviewers, administrators,
+non-owners, other tenants, status filters, and pagination.
+
+No database schema migration or new dependency was required.
+Only fictional applicant data is used.
+
 ## Current development status
 
-- Completed and merged: Sprints 1–19 and Sprints 20A–20B.
-- Current development: Sprint 20C status filtering, pending merge.
-- Current development branch: `feature/sprint-20c-review-queue`.
-- Main branch: integrated through Sprint 20B.
+- Completed and merged: Sprints 1–19 and Sprints 20A–20C.
+- Current development: Sprint 20D pagination metadata, pending merge.
+- Current development branch: `feature/sprint-20d-review-queue-metadata`.
+- Main branch: integrated through Sprint 20C.
 - Standard regression baseline: **236 passed, 2 skipped**.
 - Live PostgreSQL integration tests: **2 passed** when explicitly enabled.
-- Next: Sprint 20D — review queue metadata and dashboard preparation.
+- Next: Sprint 20E — shared queue filtering and dashboard preparation.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until
