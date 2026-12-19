@@ -666,16 +666,40 @@ Security coverage includes:
 
 No application code, database migration, or additional dependency was required. All tests use fictional data.
 
+## Sprint 20O — Review audit-history pagination
+
+Added database-level pagination to the tenant-scoped review audit-history API introduced in Sprint 20M.
+
+Endpoint:
+
+`GET /v1/postgres-pilot/cases/{case_id}/assessments/{assessment_id}/reviews/{review_id}/history`
+
+Pagination parameters:
+
+- `limit`: Optional integer, default 50, allowed range 1–100.
+- `offset`: Optional nonnegative integer, default 0.
+- Invalid pagination parameters return HTTP 422.
+
+Responses retain `review_id`, `case_id`, `assessment_id`, and `items`, and now include `limit`, `offset`, and `has_more`.
+
+Events remain ordered by `created_at ASC, id ASC`. PostgreSQL uses parameterized `LIMIT` and `OFFSET` with one extra row to determine `has_more`. Only the requested number of events is returned.
+
+Existing clients can omit pagination parameters, but responses are now capped at 50 events by default. Clients requiring additional events must request subsequent pages.
+
+Live PostgreSQL HTTP tests cover multiple pages, ordering, pagination boundaries, empty pages, and invalid parameters. Existing authorization, case-ownership, and tenant-isolation protections remain in place.
+
+No database migration or additional dependency was required. Fictional test data only.
+
 ## Current development status
 
-- Completed and merged: Sprints 1–19 and Sprints 20A–20M.
-- Latest completed sprint: **20M — Tenant-scoped review audit history API**.
-- Latest merged pull request: **#28**.
-- Main branch: synchronized through commit `7d1df8d`.
+- Completed and merged: Sprints 1–19 and Sprints 20A–20N.
+- Latest completed sprint: **20N — Review audit-history security hardening**.
+- Latest merged pull request: **#29**.
+- Main branch: synchronized through commit `79a7500`.
 - Standard regression baseline: **236 passed, 5 skipped, 1 warning**.
 - Live PostgreSQL integration tests: **5 passed, 5 warnings** when explicitly enabled.
-- Current development: Sprint 20N — security tests passed; pending pull request and merge.
-- Next: Sprint 20O — scope to be determined.
+- Current development: Sprint 20O — pagination tests passed; pending pull request and merge.
+- Next: Sprint 20P — scope to be determined.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until appropriate security, privacy, compliance, and professional oversight requirements are satisfied.

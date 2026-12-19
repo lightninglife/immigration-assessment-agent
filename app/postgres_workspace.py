@@ -836,6 +836,8 @@ def get_postgres_review_history(
     case_id: str,
     assessment_id: str,
     review_id: str,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     identity=Depends(require_identity),
 ):
     require_role(identity, 'admin', 'reviewer')
@@ -874,14 +876,21 @@ def get_postgres_review_history(
             WHERE tenant_id = %s
               AND review_id = %s
             ORDER BY created_at ASC, id ASC
+            LIMIT %s OFFSET %s
             """,
-            (_tenant(identity), review_uuid),
+            (_tenant(identity), review_uuid, limit + 1, offset),
         ).fetchall()
+
+    has_more = len(rows) > limit
+    rows = rows[:limit]
 
     return {
         'review_id': review_uuid,
         'case_id': str(case[0]),
         'assessment_id': assessment_uuid,
+        'limit': limit,
+        'offset': offset,
+        'has_more': has_more,
         'items': [
             {
                 'id': str(row[0]),

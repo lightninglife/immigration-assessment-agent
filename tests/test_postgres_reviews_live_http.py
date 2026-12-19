@@ -694,6 +694,67 @@ def test_live_http_review_transition():
             for item in history_items
         )
 
+        # Sprint 20O: audit-history pagination preserves event ordering.
+        first_page_response = TestClient(app).get(
+            history_url, params={"limit": 2, "offset": 0}
+        )
+        assert first_page_response.status_code == 200, first_page_response.text
+
+        first_page = first_page_response.json()
+        assert first_page["limit"] == 2
+        assert first_page["offset"] == 0
+        assert first_page["has_more"] is True
+        assert len(first_page["items"]) == 2
+
+        second_page_response = TestClient(app).get(
+            history_url, params={"limit": 2, "offset": 2}
+        )
+        assert second_page_response.status_code == 200, second_page_response.text
+
+        second_page = second_page_response.json()
+        assert second_page["limit"] == 2
+        assert second_page["offset"] == 2
+        assert second_page["has_more"] is False
+        assert len(second_page["items"]) == 1
+
+        combined_ids = [
+            item["id"]
+            for item in first_page["items"] + second_page["items"]
+        ]
+        assert combined_ids == [item["id"] for item in history_items]
+
+        # Sprint 20O: pagination input validation.
+        invalid_pagination = [
+            {"limit": 0},
+            {"limit": 101},
+            {"limit": -1},
+            {"offset": -1},
+            {"limit": "invalid"},
+            {"offset": "invalid"},
+        ]
+
+        for params in invalid_pagination:
+            invalid_response = TestClient(app).get(
+                history_url, params=params
+            )
+            assert invalid_response.status_code == 422, (
+                invalid_response.text
+            )
+
+        # Sprint 20O: offsets beyond the final event return an empty page.
+        empty_page_response = TestClient(app).get(
+            history_url, params={"limit": 2, "offset": 100}
+        )
+        assert empty_page_response.status_code == 200, (
+            empty_page_response.text
+        )
+
+        empty_page = empty_page_response.json()
+        assert empty_page["items"] == []
+        assert empty_page["limit"] == 2
+        assert empty_page["offset"] == 100
+        assert empty_page["has_more"] is False
+
         # Sprint 20N: malformed audit-history identifiers return 404.
         malformed_history_urls = [
             (
