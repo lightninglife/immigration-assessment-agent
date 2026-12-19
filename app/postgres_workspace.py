@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from fastapi import APIRouter, Depends, HTTPException, Query
 from .security import require_identity, require_role
-from .review_models import CreateReviewRequest
+from .review_models import CreateReviewRequest, ReviewTransitionRequest
 from .workspace import CaseInput, CaseUpdate, DocumentInput, DocumentUpdate, require_consent
 from .postgres_adapter import PostgresRLSAdapter, validated_tenant_id
 from .models import ApplicantProfile
@@ -468,6 +468,10 @@ def create_postgres_review(
         raise HTTPException(404, 'Assessment not found') from None
 
     with adapter().tenant_transaction(_tenant(identity)) as conn:
+        conn.execute(
+            "SELECT set_config('app.actor_id', %s, true)",
+            (identity['id'],),
+        )
         case = _visible_case(conn, case_id, identity)
 
         row = conn.execute(
@@ -503,7 +507,6 @@ def create_postgres_review(
             ) from None
 
         review_id = str(uuid4())
-        event_id = str(uuid4())
 
         frozen_explanation = {
             'explanation': explanation.model_dump(mode='json'),
@@ -525,21 +528,6 @@ def create_postgres_review(
             ),
         )
 
-        conn.execute(
-            """
-            INSERT INTO tenant_app.assessment_review_events
-                (tenant_id, id, review_id, actor_id,
-                 from_status, to_status, notes)
-            VALUES (%s, %s, %s, %s, NULL, 'draft', %s)
-            """,
-            (
-                _tenant(identity),
-                event_id,
-                review_id,
-                identity['id'],
-                body.reviewer_notes,
-            ),
-        )
 
     return {
         'id': review_id,
@@ -549,4 +537,98 @@ def create_postgres_review(
         'version': 1,
         'reviewer_notes': body.reviewer_notes,
         'explanation': frozen_explanation,
+    }
+
+
+# Sprint 17C: authenticated professional review transitions
+
+@router.post('/cases/{case_id}/assessments/{assessment_id}/reviews/{review_id}/transition')
+def transition_postgres_review(
+    case_id: str,
+    assessment_id: str,
+    review_id: str,
+    body: ReviewTransitionRequest,
+    identity=Depends(require_identity),
+):
+    from .review_workflow import can_transition
+
+    require_role(identity, 'admin', 'reviewer')
+
+    try:
+        assessment_uuid = str(UUID(assessment_id))
+        review_uuid = str(UUID(review_id))
+    except (ValueError, TypeError):
+        raise HTTPException(404, 'Review not found') from None
+
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        case = _visible_case(conn, case_id, identity)
+
+        conn.execute(
+            "SELECT set_config('app.actor_id', %s, true)",
+            (identity['id'],),
+        )
+
+        row = conn.execute(
+            """
+            SELECT r.status, r.version
+            FROM tenant_app.assessment_reviews AS r
+            JOIN tenant_app.assessments AS a
+              ON a.tenant_id = r.tenant_id
+             AND a.id = r.assessment_id
+            WHERE r.id = %s
+              AND r.assessment_id = %s
+              AND a.case_id = %s
+            FOR UPDATE OF r
+            """,
+            (review_uuid, assessment_uuid, case[0]),
+        ).fetchone()
+
+        if row is None:
+            raise HTTPException(404, 'Review not found')
+
+        current_status, current_version = row
+
+        if current_version != body.expected_version:
+            raise HTTPException(
+                409, 'Stale review version: refresh before updating'
+            )
+
+        if not can_transition(current_status, body.status):
+            raise HTTPException(409, 'Invalid review status transition')
+
+        final = body.status in ('approved', 'rejected')
+
+        updated = conn.execute(
+            """
+            UPDATE tenant_app.assessment_reviews
+            SET status = %s,
+                version = version + 1,
+                reviewer_id = %s,
+                reviewer_notes = %s,
+                reviewed_at = CASE WHEN %s THEN clock_timestamp() ELSE NULL END,
+                updated_at = GREATEST(
+                    clock_timestamp(),
+                    updated_at + INTERVAL '1 microsecond'
+                )
+            WHERE id = %s
+            RETURNING status, version, reviewer_id, reviewer_notes, reviewed_at
+            """,
+            (
+                body.status,
+                identity['id'] if final else None,
+                body.reviewer_notes,
+                final,
+                review_uuid,
+            ),
+        ).fetchone()
+
+    return {
+        'id': review_uuid,
+        'assessment_id': assessment_uuid,
+        'case_id': str(case[0]),
+        'status': updated[0],
+        'version': updated[1],
+        'reviewer_id': updated[2],
+        'reviewer_notes': updated[3],
+        'reviewed_at': updated[4].isoformat() if updated[4] else None,
     }
