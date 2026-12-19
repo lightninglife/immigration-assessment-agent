@@ -709,16 +709,45 @@ Validation:
 
 No application code, database migration, or additional dependency was required. All test data is fictional.
 
+## Sprint 20Q — Review audit-history total count
+
+Added a `total` field to the tenant-scoped review audit-history API.
+
+Endpoint:
+
+`GET /v1/postgres-pilot/cases/{case_id}/assessments/{assessment_id}/reviews/{review_id}/history`
+
+The response now includes:
+
+- `total`: Total number of audit events for the authorized review, independent of pagination.
+- `limit`: Maximum number of events requested.
+- `offset`: Number of events skipped.
+- `has_more`: Whether additional events remain after the current page.
+- `items`: Events returned for the requested page.
+
+The total is calculated using a parameterized PostgreSQL `COUNT(*)` query filtered by `tenant_id` and `review_id`, within the existing tenant-scoped transaction and after authorization checks.
+
+Existing pagination behavior and security controls remain unchanged.
+
+Live PostgreSQL tests verify that `total` remains consistent across default requests, multiple pages, and empty pages.
+
+Validation:
+
+- Standard regression: **236 passed, 5 skipped, 1 warning**.
+- Live PostgreSQL integration: **5 passed, 5 warnings**.
+
+No database migration or additional dependency was required. Fictional test data only.
+
 ## Current development status
 
-- Completed and merged: Sprints 1–19 and Sprints 20A–20O.
-- Latest completed sprint: **20O — Review audit-history pagination**.
-- Latest merged pull request: **#30**.
-- Main branch: synchronized through commit `6d98f07`.
+- Completed and merged: Sprints 1–19 and Sprints 20A–20P.
+- Latest completed sprint: **20P — Audit-history pagination security hardening**.
+- Latest merged pull request: **#31**.
+- Main branch: synchronized through commit `a8a2ab2`.
 - Standard regression baseline: **236 passed, 5 skipped, 1 warning**.
 - Live PostgreSQL integration tests: **5 passed, 5 warnings** when explicitly enabled.
-- Current development: Sprint 20P — security tests passed; pending pull request and merge.
-- Next: Sprint 20Q — scope to be determined.
+- Current development: Sprint 20Q — total-count tests passed; pending pull request and merge.
+- Next: Sprint 20R — scope to be determined.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until appropriate security, privacy, compliance, and professional oversight requirements are satisfied.

@@ -868,6 +868,17 @@ def get_postgres_review_history(
         if review is None:
             raise HTTPException(404, 'Review not found')
 
+        # Sprint 20Q: count events within the authorized tenant and review.
+        total = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM tenant_app.assessment_review_events
+            WHERE tenant_id = %s
+              AND review_id = %s
+            """,
+            (_tenant(identity), review_uuid),
+        ).fetchone()[0]
+
         rows = conn.execute(
             """
             SELECT id, actor_id, from_status, to_status,
@@ -891,6 +902,7 @@ def get_postgres_review_history(
         'limit': limit,
         'offset': offset,
         'has_more': has_more,
+        'total': total,
         'items': [
             {
                 'id': str(row[0]),

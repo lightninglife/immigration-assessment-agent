@@ -671,6 +671,7 @@ def test_live_http_review_transition():
         assert history["case_id"] == case_id
         assert history["assessment_id"] == assessment_id
 
+        assert history["total"] == 3
         history_items = history["items"]
         assert len(history_items) == 3
         assert [
@@ -701,6 +702,7 @@ def test_live_http_review_transition():
         assert first_page_response.status_code == 200, first_page_response.text
 
         first_page = first_page_response.json()
+        assert first_page["total"] == 3
         assert first_page["limit"] == 2
         assert first_page["offset"] == 0
         assert first_page["has_more"] is True
@@ -712,6 +714,7 @@ def test_live_http_review_transition():
         assert second_page_response.status_code == 200, second_page_response.text
 
         second_page = second_page_response.json()
+        assert second_page["total"] == 3
         assert second_page["limit"] == 2
         assert second_page["offset"] == 2
         assert second_page["has_more"] is False
@@ -750,6 +753,7 @@ def test_live_http_review_transition():
         )
 
         empty_page = empty_page_response.json()
+        assert empty_page["total"] == 3
         assert empty_page["items"] == []
         assert empty_page["limit"] == 2
         assert empty_page["offset"] == 100
