@@ -281,6 +281,32 @@ def test_live_http_review_transition():
 
         assert unchanged_event_count == "3"
 
+        # Sprint 19B: an unrelated assessment ID must return 404.
+        from uuid import uuid4
+
+        mismatched_assessment_id = str(uuid4())
+
+        mismatched_list = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{mismatched_assessment_id}/reviews"
+        )
+
+        assert mismatched_list.status_code == 404, mismatched_list.text
+
+        # Sprint 19B: a same-tenant non-owner cannot list reviews.
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-non-owner-reviewer",
+            "role": "reviewer",
+            "tenant_id": tenant_id,
+        }
+
+        non_owner_list = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews"
+        )
+
+        assert non_owner_list.status_code == 404, non_owner_list.text
+
         # A reviewer from another tenant cannot access this review.
         from uuid import uuid4
 
