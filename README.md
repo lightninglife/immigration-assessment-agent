@@ -802,16 +802,50 @@ Validation:
 No database migration or additional dependency was required.
 Fictional test data only.
 
+## Sprint 20T — Final security and regression hardening
+
+Strengthened the authorized review audit-history CSV export introduced
+in Sprint 20S.
+
+Security improvements:
+
+- Expanded spreadsheet formula-injection detection to recognize
+  leading Unicode control and formatting characters, including null,
+  escape, byte-order-mark, and zero-width-space characters.
+- Preserved original exported text while prefixing potentially
+  executable spreadsheet values with an apostrophe.
+- Added regression tests for export boundaries at 999, 1,000, and
+  1,001 events, including the `has_more` safeguard.
+- Verified CSV serialization of exactly 1,000 fictional audit events,
+  including preservation of the first and last records.
+- Retained the existing authorization checks, UTC date filtering,
+  and public JSON pagination restrictions.
+
+Validation:
+
+- Standard regression: **259 passed, 5 skipped, 1 warning**.
+- CSV unit tests: **22 passed**.
+- Full live PostgreSQL integration: **5 passed, 5 warnings**.
+- `git diff --check`: passed.
+
+The export-boundary and 1,000-row serialization tests use mocked
+history responses; live PostgreSQL tests exercise the existing
+authorization and integration paths.
+
+No database migration or additional dependency was required.
+Fictional test data only.
+
 ## Current development status
 
-- Completed and merged: Sprints 1–19 and Sprints 20A–20R.
-- Latest merged sprint: **20R — Review audit-history UTC date filtering**.
-- Latest merged pull request: **#33**.
-- Main branch baseline: `c9b7aa5`.
-- Standard regression: **249 passed, 5 skipped, 1 warning** on the Sprint 20S development branch.
-- Latest completed full live PostgreSQL suite: **5 passed, 5 warnings**.
-- Current development: **Sprint 20S — Authorized audit-history CSV export**, validated and pending pull request.
-- Final planned Sprint 20 milestone: **20T — Security and regression hardening**.
+- Completed and merged: Sprints 1–19 and Sprints 20A–20S.
+- Latest merged sprint: **20S — Authorized review audit-history CSV export**.
+- Latest merged pull request: **#34**.
+- Main branch baseline: `d12adca`.
+- Standard regression: **259 passed, 5 skipped, 1 warning** on the Sprint 20T development branch.
+- CSV unit tests: **22 passed**.
+- Latest full live PostgreSQL suite: **5 passed, 5 warnings**.
+- Current development: **Sprint 20T — Final security and regression hardening**, validated and pending pull request.
+- Next planned milestone: **Sprint 21 — Practical product readiness**.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until appropriate security, privacy, compliance, and professional oversight requirements are satisfied.
