@@ -760,6 +760,39 @@ def test_live_http_review_transition():
 
         assert unchanged_event_count == "3"
 
+        # Sprint 20L: a terminal review cannot transition backwards.
+        invalid_transition = TestClient(app).post(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews/{review_id}/transition",
+            json={
+                "status": "in_review",
+                "expected_version": 3,
+                "reviewer_notes": "Fictional invalid transition",
+            },
+        )
+
+        assert invalid_transition.status_code == 409, invalid_transition.text
+
+        invalid_state = run_admin_sql(f"""
+            SELECT status, version, reviewer_notes
+            FROM tenant_app.assessment_reviews
+            WHERE tenant_id = '{tenant_id}'
+              AND id = '{review_id}';
+        """)
+
+        assert invalid_state == (
+            "approved|3|Fictional approval verified"
+        )
+
+        invalid_event_count = run_admin_sql(f"""
+            SELECT COUNT(*)
+            FROM tenant_app.assessment_review_events
+            WHERE tenant_id = '{tenant_id}'
+              AND review_id = '{review_id}';
+        """)
+
+        assert invalid_event_count == "3"
+
         # Sprint 19C: malformed assessment IDs must return 404.
         malformed_list = TestClient(app).get(
             f"/v1/postgres-pilot/cases/{case_id}/assessments/"
