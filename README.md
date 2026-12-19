@@ -447,14 +447,31 @@ attention across authorized cases.
 - Pagination uses validated limit and offset parameters.
 - Applicant profiles and AI explanation payloads are excluded.
 
+## Sprint 20B — Review queue security and pagination tests
+
+Expanded live PostgreSQL HTTP integration coverage for the professional
+review queue.
+
+- Verify administrators can view pending reviews across case owners
+  within the same tenant.
+- Verify non-owner reviewers and other tenants cannot see those reviews.
+- Verify viewer-role requests are rejected with HTTP 403.
+- Verify pagination using limit and offset.
+- Verify invalid pagination parameters return HTTP 422.
+- Verify draft and in_review items remain in the pending queue.
+- Verify approved reviews are excluded from the pending queue.
+
+Tests use fictional records and the restricted PostgreSQL pilot login.
+No production API or database schema changes were required.
+
 ## Current development status
 
-- Completed: Sprints 1–19 and Sprint 20A on the development branch.
-- Current branch: `feature/sprint-20-review-dashboard`.
-- Main branch: remains at the Sprint 16 milestone pending integration.
+- Completed: Sprints 1–19 and Sprint 20A; Sprint 20B tests verified on the development branch.
+- Current development branch: `feature/sprint-20b-review-queue-tests`.
+- Main branch: integrated through Sprint 20A.
 - Standard regression baseline: **236 passed, 2 skipped**.
 - Live PostgreSQL integration tests: **2 passed** when explicitly enabled.
-- Next: Sprint 20B — administrator visibility and queue pagination tests.
+- Next: Sprint 20C — review queue enhancements and dashboard preparation.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until

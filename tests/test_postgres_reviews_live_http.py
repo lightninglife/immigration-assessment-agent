@@ -173,6 +173,79 @@ def test_live_http_review_transition():
         assert queued["updated_at"]
         assert "explanation" not in queued
 
+        # Sprint 20B: same-tenant administrators can see reviews
+        # even when they are not the case owner.
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-admin-001",
+            "role": "admin",
+            "tenant_id": tenant_id,
+        }
+
+        admin_queue = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue"
+        )
+
+        assert admin_queue.status_code == 200, admin_queue.text
+        assert len(admin_queue.json()["items"]) == 1
+        assert admin_queue.json()["items"][0]["id"] == review_id
+
+        # Sprint 20B: verify queue pagination boundaries.
+        first_page = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue?limit=1&offset=0"
+        )
+
+        assert first_page.status_code == 200, first_page.text
+        assert first_page.json()["limit"] == 1
+        assert first_page.json()["offset"] == 0
+        assert len(first_page.json()["items"]) == 1
+        assert first_page.json()["items"][0]["id"] == review_id
+
+        second_page = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue?limit=1&offset=1"
+        )
+
+        assert second_page.status_code == 200, second_page.text
+        assert second_page.json()["limit"] == 1
+        assert second_page.json()["offset"] == 1
+        assert second_page.json()["items"] == []
+
+        # Sprint 20B: reject invalid pagination parameters.
+        for invalid_query in (
+            "limit=0",
+            "limit=101",
+            "offset=-1",
+            "limit=abc",
+        ):
+            invalid_page = TestClient(app).get(
+                f"/v1/postgres-pilot/reviews/queue?{invalid_query}"
+            )
+            assert invalid_page.status_code == 422, (
+                invalid_query,
+                invalid_page.text,
+            )
+
+        # Sprint 20B: viewer role cannot access the review queue.
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-viewer-001",
+            "role": "viewer",
+            "tenant_id": tenant_id,
+        }
+
+        forbidden_queue = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue"
+        )
+
+        assert forbidden_queue.status_code == 403, (
+            forbidden_queue.text
+        )
+
+        # Restore administrator identity for subsequent assertions.
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-admin-001",
+            "role": "admin",
+            "tenant_id": tenant_id,
+        }
+
         # Sprint 20A: non-owners cannot see another reviewer's queue.
         app.dependency_overrides[require_identity] = lambda: {
             "id": "fictional-non-owner-reviewer",
@@ -231,6 +304,21 @@ def test_live_http_review_transition():
               AND id = '{review_id}';
         """)
         assert state == "in_review|2"
+
+        # Sprint 20B: in_review items remain in the pending queue.
+        in_review_queue_response = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/queue"
+        )
+
+        assert in_review_queue_response.status_code == 200, (
+            in_review_queue_response.text
+        )
+
+        in_review_items = in_review_queue_response.json()["items"]
+        assert len(in_review_items) == 1
+        assert in_review_items[0]["id"] == review_id
+        assert in_review_items[0]["status"] == "in_review"
+        assert in_review_items[0]["version"] == 2
 
         events = run_admin_sql(f"""
             SELECT COALESCE(from_status, 'NULL'), to_status
