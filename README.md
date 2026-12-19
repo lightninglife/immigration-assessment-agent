@@ -403,15 +403,64 @@ Endpoint:
 External AI inference is disabled. The local provider makes no paid LLM calls.
 Drafts require licensed professional review and are not legal advice.
 
+## Sprint 17 — Professional review workflow
+
+The opt-in PostgreSQL pilot supports authenticated professional review
+workflows for assessment results.
+
+- Create review drafts for saved assessments.
+- Transition reviews through draft, in_review, approved, and rejected states.
+- Enforce case ownership, tenant isolation, and optimistic version checks.
+- Record review transitions in PostgreSQL audit events.
+
+## Sprint 18 — Live PostgreSQL integration testing
+
+Live HTTP integration tests verify review transitions, persisted database
+state, audit history, stale-version rejection, and tenant isolation.
+
+Tests use fictional records and a restricted PostgreSQL login.
+
+## Sprint 19 — Secure assessment review listing
+
+Endpoint:
+
+`GET /v1/postgres-pilot/cases/{case_id}/assessments/{assessment_id}/reviews`
+
+Authorized professionals can retrieve assessment review history.
+
+- Enforces tenant isolation and case ownership.
+- Rejects malformed or inaccessible resource identifiers.
+- Returns review metadata without the full AI explanation payload.
+
+## Sprint 20A — Professional review queue
+
+Endpoint:
+
+`GET /v1/postgres-pilot/reviews/queue?limit=50&offset=0`
+
+The queue lists draft and in_review assessments requiring professional
+attention across authorized cases.
+
+- Reviewers see only cases they own.
+- Administrators can access cases within their tenant.
+- Approved reviews are excluded from the pending queue.
+- Pagination uses validated limit and offset parameters.
+- Applicant profiles and AI explanation payloads are excluded.
+
 ## Current development status
 
-- Completed: Sprints 1–16.
-- Regression baseline: **201 tests passed**.
-- In development: Sprint 17 — professional review workflow.
+- Completed: Sprints 1–19 and Sprint 20A on the development branch.
+- Current branch: `feature/sprint-20-review-dashboard`.
+- Main branch: remains at the Sprint 16 milestone pending integration.
+- Standard regression baseline: **236 passed, 2 skipped**.
+- Live PostgreSQL integration tests: **2 passed** when explicitly enabled.
+- Next: Sprint 20B — administrator visibility and queue pagination tests.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until
 appropriate security, privacy, compliance, and professional oversight
 requirements are satisfied.
 
-Run all tests with `python -m pytest -q`.
+Run standard tests with `python -m pytest -q`.
+Live PostgreSQL tests require the explicitly enabled pilot configuration
+and restricted database credentials.
