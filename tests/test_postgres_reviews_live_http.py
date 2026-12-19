@@ -159,6 +159,7 @@ def test_live_http_review_transition():
         assert queue_response.status_code == 200, queue_response.text
 
         queue = queue_response.json()
+        assert queue["total"] == 1
         assert queue["limit"] == 50
         assert queue["offset"] == 0
         assert len(queue["items"]) == 1
@@ -178,6 +179,7 @@ def test_live_http_review_transition():
             "/v1/postgres-pilot/reviews/queue?status=draft"
         )
         assert draft_filter.status_code == 200, draft_filter.text
+        assert draft_filter.json()["total"] == 1
         assert [item["id"] for item in draft_filter.json()["items"]] == [
             review_id
         ]
@@ -186,6 +188,7 @@ def test_live_http_review_transition():
             "/v1/postgres-pilot/reviews/queue?status=in_review"
         )
         assert empty_in_review_filter.status_code == 200
+        assert empty_in_review_filter.json()["total"] == 0
         assert empty_in_review_filter.json()["items"] == []
 
         for invalid_status in ("approved", "invalid", ""):
@@ -208,6 +211,7 @@ def test_live_http_review_transition():
         )
 
         assert admin_queue.status_code == 200, admin_queue.text
+        assert admin_queue.json()["total"] == 1
         assert len(admin_queue.json()["items"]) == 1
         assert admin_queue.json()["items"][0]["id"] == review_id
 
@@ -217,6 +221,7 @@ def test_live_http_review_transition():
         )
 
         assert first_page.status_code == 200, first_page.text
+        assert first_page.json()["total"] == 1
         assert first_page.json()["limit"] == 1
         assert first_page.json()["offset"] == 0
         assert len(first_page.json()["items"]) == 1
@@ -227,6 +232,7 @@ def test_live_http_review_transition():
         )
 
         assert second_page.status_code == 200, second_page.text
+        assert second_page.json()["total"] == 1
         assert second_page.json()["limit"] == 1
         assert second_page.json()["offset"] == 1
         assert second_page.json()["items"] == []
@@ -280,6 +286,7 @@ def test_live_http_review_transition():
         )
 
         assert non_owner_queue.status_code == 200, non_owner_queue.text
+        assert non_owner_queue.json()["total"] == 0
         assert non_owner_queue.json()["items"] == []
 
         # Sprint 20A: another tenant must see an empty queue.
@@ -301,6 +308,7 @@ def test_live_http_review_transition():
             cross_tenant_queue.text
         )
         assert cross_tenant_queue.json()["items"] == []
+        assert cross_tenant_queue.json()["total"] == 0
 
         # Restore the case owner for subsequent workflow tests.
         app.dependency_overrides[require_identity] = lambda: {
@@ -347,6 +355,7 @@ def test_live_http_review_transition():
             "/v1/postgres-pilot/reviews/queue?status=in_review"
         )
         assert in_review_filter.status_code == 200, in_review_filter.text
+        assert in_review_filter.json()["total"] == 1
         assert [item["id"] for item in in_review_filter.json()["items"]] == [
             review_id
         ]
@@ -355,6 +364,7 @@ def test_live_http_review_transition():
             "/v1/postgres-pilot/reviews/queue?status=draft"
         )
         assert no_drafts.status_code == 200, no_drafts.text
+        assert no_drafts.json()["total"] == 0
         assert no_drafts.json()["items"] == []
 
         events = run_admin_sql(f"""
@@ -395,6 +405,7 @@ def test_live_http_review_transition():
         )
 
         approved_queue = approved_queue_response.json()
+        assert approved_queue["total"] == 0
         assert approved_queue["items"] == []
 
 

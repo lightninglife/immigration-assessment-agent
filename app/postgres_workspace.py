@@ -555,6 +555,23 @@ def list_postgres_review_queue(
     require_role(identity, 'admin', 'reviewer')
 
     with adapter().tenant_transaction(_tenant(identity)) as conn:
+        total = conn.execute(
+            '''
+            SELECT COUNT(*)
+            FROM tenant_app.assessment_reviews AS r
+            JOIN tenant_app.assessments AS a
+              ON a.id = r.assessment_id
+             AND a.tenant_id = r.tenant_id
+            JOIN tenant_app.cases AS c
+              ON c.id = a.case_id
+             AND c.tenant_id = a.tenant_id
+            WHERE r.status IN ('draft', 'in_review')
+              AND (%s::text IS NULL OR r.status = %s)
+              AND (%s = 'admin' OR c.owner_id = %s)
+            ''',
+            (status, status, identity['role'], identity['id']),
+        ).fetchone()[0]
+
         rows = conn.execute(
             """
             SELECT r.id, c.id, a.id, r.status, r.version,
@@ -589,6 +606,7 @@ def list_postgres_review_queue(
             }
             for row in rows
         ],
+        'total': total,
         'limit': limit,
         'offset': offset,
     }
