@@ -657,6 +657,43 @@ def test_live_http_review_transition():
         assert approval.json()["version"] == 3
         assert approval.json()["reviewer_id"] == "fictional-reviewer-001"
 
+        # Sprint 20M: authorized professionals can read audit history.
+        history_url = (
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews/{review_id}/history"
+        )
+        history_response = TestClient(app).get(history_url)
+
+        assert history_response.status_code == 200, history_response.text
+
+        history = history_response.json()
+        assert history["review_id"] == review_id
+        assert history["case_id"] == case_id
+        assert history["assessment_id"] == assessment_id
+
+        history_items = history["items"]
+        assert len(history_items) == 3
+        assert [
+            (item["from_status"], item["to_status"])
+            for item in history_items
+        ] == [
+            (None, "draft"),
+            ("draft", "in_review"),
+            ("in_review", "approved"),
+        ]
+        assert all(
+            item["actor_id"] == "fictional-reviewer-001"
+            for item in history_items
+        )
+        assert all(item["id"] and item["created_at"] for item in history_items)
+        assert [
+            (item["created_at"], item["id"])
+            for item in history_items
+        ] == sorted(
+            (item["created_at"], item["id"])
+            for item in history_items
+        )
+
         # Sprint 20A: approved reviews must leave the pending queue.
         approved_queue_response = TestClient(app).get(
             "/v1/postgres-pilot/reviews/queue"
@@ -837,6 +874,15 @@ def test_live_http_review_transition():
 
         assert non_owner_list.status_code == 404, non_owner_list.text
 
+        # Sprint 20M: same-tenant non-owners cannot read audit history.
+        non_owner_history = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews/{review_id}/history"
+        )
+        assert non_owner_history.status_code == 404, (
+            non_owner_history.text
+        )
+
         # A reviewer from another tenant cannot access this review.
         from uuid import uuid4
 
@@ -858,6 +904,15 @@ def test_live_http_review_transition():
         )
 
         assert cross_tenant.status_code == 404, cross_tenant.text
+
+        # Sprint 20M: cross-tenant audit history must be denied.
+        cross_tenant_history = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews/{review_id}/history"
+        )
+        assert cross_tenant_history.status_code == 404, (
+            cross_tenant_history.text
+        )
 
         # Sprint 19A: cross-tenant review listing must be denied.
         cross_tenant_list = TestClient(app).get(

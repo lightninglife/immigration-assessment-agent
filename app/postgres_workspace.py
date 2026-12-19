@@ -825,3 +825,72 @@ def transition_postgres_review(
         'reviewer_notes': updated[3],
         'reviewed_at': updated[4].isoformat() if updated[4] else None,
     }
+
+
+# Sprint 20M: tenant-scoped professional review audit history.
+
+@router.get(
+    '/cases/{case_id}/assessments/{assessment_id}/reviews/{review_id}/history'
+)
+def get_postgres_review_history(
+    case_id: str,
+    assessment_id: str,
+    review_id: str,
+    identity=Depends(require_identity),
+):
+    require_role(identity, 'admin', 'reviewer')
+
+    try:
+        assessment_uuid = str(UUID(assessment_id))
+        review_uuid = str(UUID(review_id))
+    except (ValueError, TypeError):
+        raise HTTPException(404, 'Review not found') from None
+
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        case = _visible_case(conn, case_id, identity)
+
+        review = conn.execute(
+            """
+            SELECT r.id
+            FROM tenant_app.assessment_reviews AS r
+            JOIN tenant_app.assessments AS a
+              ON a.tenant_id = r.tenant_id
+             AND a.id = r.assessment_id
+            WHERE r.id = %s
+              AND r.assessment_id = %s
+              AND a.case_id = %s
+            """,
+            (review_uuid, assessment_uuid, case[0]),
+        ).fetchone()
+
+        if review is None:
+            raise HTTPException(404, 'Review not found')
+
+        rows = conn.execute(
+            """
+            SELECT id, actor_id, from_status, to_status,
+                   notes, created_at
+            FROM tenant_app.assessment_review_events
+            WHERE tenant_id = %s
+              AND review_id = %s
+            ORDER BY created_at ASC, id ASC
+            """,
+            (_tenant(identity), review_uuid),
+        ).fetchall()
+
+    return {
+        'review_id': review_uuid,
+        'case_id': str(case[0]),
+        'assessment_id': assessment_uuid,
+        'items': [
+            {
+                'id': str(row[0]),
+                'actor_id': row[1],
+                'from_status': row[2],
+                'to_status': row[3],
+                'notes': row[4],
+                'created_at': row[5].isoformat(),
+            }
+            for row in rows
+        ],
+    }
