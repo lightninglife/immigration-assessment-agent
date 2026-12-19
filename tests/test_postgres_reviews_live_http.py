@@ -123,6 +123,32 @@ def create_review_fixture():
 
     return tenant_id, case_id, assessment_id, review_id
 
+
+def create_two_tenant_review_fixtures():
+    """Create two populated fictional tenants for isolation tests."""
+    fixtures = []
+
+    try:
+        for _ in range(2):
+            tenant_id, case_id, assessment_id, review_id = (
+                create_review_fixture()
+            )
+            fixtures.append({
+                "tenant_id": tenant_id,
+                "case_id": case_id,
+                "assessment_id": assessment_id,
+                "review_id": review_id,
+                "owner_id": "fictional-reviewer-001",
+            })
+    except Exception:
+        for fixture in fixtures:
+            cleanup_review_fixture(fixture["tenant_id"])
+        raise
+
+    assert fixtures[0]["tenant_id"] != fixtures[1]["tenant_id"]
+
+    return fixtures
+
 def create_additional_review_fixtures(tenant_id, case_id, count=3):
     """Add fictional draft reviews under an existing test case."""
     from uuid import UUID, uuid4
@@ -1286,6 +1312,154 @@ def test_live_http_dashboard_multi_case_ownership():
 
         if tenant_id is not None:
             cleanup_review_fixture(tenant_id)
+
+        cached_adapter = workspace.adapter
+        if hasattr(cached_adapter, "cache_clear"):
+            cached = cached_adapter.cache_info()
+            if cached.currsize:
+                cached_adapter().pool.close()
+            cached_adapter.cache_clear()
+
+
+@pytest.mark.skipif(
+    os.getenv("IMMIGRATION_PG_LIVE_TESTS") != "1",
+    reason="Live PostgreSQL integration tests are opt-in",
+)
+def test_live_http_dashboard_two_populated_tenants():
+    """Verify dashboard isolation between two populated tenants."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.security import require_identity
+    from app import postgres_workspace as workspace
+
+    fixtures = []
+    previous = app.dependency_overrides.get(require_identity)
+
+    try:
+        fixtures = create_two_tenant_review_fixtures()
+        client = TestClient(app)
+
+        for fixture in fixtures:
+            for role in ("reviewer", "admin"):
+                app.dependency_overrides[require_identity] = (
+                    lambda fixture=fixture, role=role: {
+                        "id": (
+                            "fictional-reviewer-001"
+                            if role == "reviewer"
+                            else "fictional-admin-001"
+                        ),
+                        "role": role,
+                        "tenant_id": fixture["tenant_id"],
+                    }
+                )
+
+                response = client.get(
+                    "/v1/postgres-pilot/reviews/dashboard"
+                )
+                assert response.status_code == 200, response.text
+
+                data = response.json()
+
+                assert data["summary"] == {
+                    "total": 1,
+                    "draft": 1,
+                    "in_review": 0,
+                }
+
+                assert data["queue"]["total"] == 1
+                assert len(data["queue"]["items"]) == 1
+
+                item = data["queue"]["items"][0]
+
+                assert item["id"] == fixture["review_id"]
+                assert item["case_id"] == fixture["case_id"]
+                assert item["assessment_id"] == fixture["assessment_id"]
+
+                other = next(
+                    candidate for candidate in fixtures
+                    if candidate["tenant_id"] != fixture["tenant_id"]
+                )
+                assert item["id"] != other["review_id"]
+
+                # Standalone summary must include only this tenant.
+                summary_response = client.get(
+                    "/v1/postgres-pilot/reviews/summary"
+                )
+                assert summary_response.status_code == 200, (
+                    summary_response.text
+                )
+                assert summary_response.json() == {
+                    "total": 1,
+                    "draft": 1,
+                    "in_review": 0,
+                }
+
+                # Standalone queue must not expose the other tenant.
+                for params, expected_total, expected_items in (
+                    ({}, 1, 1),
+                    ({"status": "draft"}, 1, 1),
+                    ({"status": "in_review"}, 0, 0),
+                    ({"limit": 1, "offset": 1}, 1, 0),
+                ):
+                    queue_response = client.get(
+                        "/v1/postgres-pilot/reviews/queue",
+                        params=params,
+                    )
+                    assert queue_response.status_code == 200, (
+                        queue_response.text
+                    )
+
+                    queue = queue_response.json()
+                    assert queue["total"] == expected_total
+                    assert len(queue["items"]) == expected_items
+                    assert all(
+                        review["id"] == fixture["review_id"]
+                        for review in queue["items"]
+                    )
+
+                # Own-tenant direct review listing must succeed.
+                own_url = (
+                    f"/v1/postgres-pilot/cases/{fixture['case_id']}"
+                    f"/assessments/{fixture['assessment_id']}/reviews"
+                )
+                own_response = client.get(own_url)
+                assert own_response.status_code == 200, own_response.text
+                assert {
+                    review["id"]
+                    for review in own_response.json()["items"]
+                } == {fixture["review_id"]}
+
+                # Cross-tenant direct review listing must be denied.
+                other_url = (
+                    f"/v1/postgres-pilot/cases/{other['case_id']}"
+                    f"/assessments/{other['assessment_id']}/reviews"
+                )
+                other_response = client.get(other_url)
+                assert other_response.status_code == 404, (
+                    other_response.text
+                )
+
+                # Cross-tenant status transitions must also be denied.
+                transition_response = client.post(
+                    other_url
+                    + f"/{other['review_id']}/transition",
+                    json={
+                        "status": "in_review",
+                        "expected_version": 1,
+                    },
+                )
+                assert transition_response.status_code == 404, (
+                    transition_response.text
+                )
+
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(require_identity, None)
+        else:
+            app.dependency_overrides[require_identity] = previous
+
+        for fixture in fixtures:
+            cleanup_review_fixture(fixture["tenant_id"])
 
         cached_adapter = workspace.adapter
         if hasattr(cached_adapter, "cache_clear"):
