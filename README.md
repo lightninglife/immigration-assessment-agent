@@ -772,16 +772,45 @@ Validation:
 No database migration or additional dependency was required.
 Fictional test data only.
 
+## Sprint 20S — Authorized review audit-history CSV export
+
+Added a read-only CSV export endpoint:
+
+`GET /v1/postgres-pilot/cases/{case_id}/assessments/{assessment_id}/reviews/{review_id}/history/export`
+
+The endpoint provides:
+
+- A downloadable CSV attachment containing audit events in chronological order.
+- Columns: `id`, `actor_id`, `from_status`, `to_status`, `notes`, and `created_at`.
+- Optional `from_date` and `to_date` filters using inclusive UTC calendar dates (`YYYY-MM-DD`).
+- The same tenant isolation, case ownership, review association, and role restrictions as JSON audit history.
+- HTTP 403 for unauthorized viewer roles and HTTP 404 for inaccessible reviews.
+- A maximum of 1,000 matching events per export; larger histories return HTTP 413 instead of a partial CSV.
+- Spreadsheet formula-injection protection for exported values.
+- A validated review UUID in the download filename and `Cache-Control: no-store`.
+
+The public JSON history endpoint retains its separate pagination limit
+of 1–100 events per request.
+
+Validation:
+
+- Standard regression: **249 passed, 5 skipped, 1 warning**.
+- CSV security unit tests: **12 passed**.
+- Targeted live PostgreSQL integration: **1 passed, 4 deselected, 2 warnings**.
+- Full live PostgreSQL integration: **5 passed, 5 warnings**.
+
+No database migration or additional dependency was required.
+Fictional test data only.
+
 ## Current development status
 
-- Completed and merged: Sprints 1–19 and Sprints 20A–20Q.
-- Latest merged sprint: **20Q — Review audit-history total count**.
-- Latest merged pull request: **#32**.
-- Main branch: synchronized through commit `c0ece0a`.
-- Standard regression baseline: **237 passed, 5 skipped, 1 warning**.
-- Live PostgreSQL integration: **5 passed, 5 warnings** when explicitly enabled.
-- Current development: **Sprint 20R — UTC date filtering**, validated and pending pull request.
-- Next planned: **Sprint 20S — Authorized audit-history CSV export**.
+- Completed and merged: Sprints 1–19 and Sprints 20A–20R.
+- Latest merged sprint: **20R — Review audit-history UTC date filtering**.
+- Latest merged pull request: **#33**.
+- Main branch baseline: `c9b7aa5`.
+- Standard regression: **249 passed, 5 skipped, 1 warning** on the Sprint 20S development branch.
+- Latest completed full live PostgreSQL suite: **5 passed, 5 warnings**.
+- Current development: **Sprint 20S — Authorized audit-history CSV export**, validated and pending pull request.
 - Final planned Sprint 20 milestone: **20T — Security and regression hardening**.
 - Environment: Local development, fictional applicant data only.
 
