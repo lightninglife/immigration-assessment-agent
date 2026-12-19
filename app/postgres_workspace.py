@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from fastapi import APIRouter, Depends, HTTPException, Query
 from .security import require_identity, require_role
+from .review_models import CreateReviewRequest, ReviewTransitionRequest
 from .workspace import CaseInput, CaseUpdate, DocumentInput, DocumentUpdate, require_consent
 from .postgres_adapter import PostgresRLSAdapter, validated_tenant_id
 from .models import ApplicantProfile
@@ -438,4 +439,196 @@ def explain_postgres_assessment(
         'case_version': snapshot['case_version'],
         'explanation': explanation.model_dump(mode='json'),
         'draft': draft.model_dump(mode='json'),
+    }
+
+
+# Sprint 17B: professional review drafts
+
+@router.post(
+    '/cases/{case_id}/assessments/{assessment_id}/reviews',
+    status_code=201,
+)
+def create_postgres_review(
+    case_id: str,
+    assessment_id: str,
+    body: CreateReviewRequest,
+    identity=Depends(require_identity),
+):
+    from .ai_explanation import prepare_explanation
+    from .ai_payload import build_safe_ai_payload
+    from .ai_factory import get_ai_provider
+    from .unified import UnifiedAssessment
+    from pydantic import ValidationError
+
+    require_role(identity, 'admin', 'reviewer')
+
+    try:
+        assessment_uuid = str(UUID(assessment_id))
+    except (ValueError, TypeError):
+        raise HTTPException(404, 'Assessment not found') from None
+
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        conn.execute(
+            "SELECT set_config('app.actor_id', %s, true)",
+            (identity['id'],),
+        )
+        case = _visible_case(conn, case_id, identity)
+
+        row = conn.execute(
+            """
+            SELECT result_json
+            FROM tenant_app.assessments
+            WHERE id = %s AND case_id = %s
+            """,
+            (assessment_uuid, case[0]),
+        ).fetchone()
+
+        if row is None:
+            raise HTTPException(404, 'Assessment not found')
+
+        try:
+            snapshot = row[0]
+            assessment = UnifiedAssessment.model_validate(
+                snapshot['assessment']
+            )
+            explanation = prepare_explanation(assessment)
+            safe_payload = build_safe_ai_payload(explanation)
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(
+                500, 'Stored assessment snapshot is invalid'
+            ) from None
+
+        try:
+            provider = get_ai_provider()
+            draft = provider.generate(safe_payload)
+        except (ValidationError, RuntimeError):
+            raise HTTPException(
+                503, 'AI explanation service unavailable'
+            ) from None
+
+        review_id = str(uuid4())
+
+        frozen_explanation = {
+            'explanation': explanation.model_dump(mode='json'),
+            'draft': draft.model_dump(mode='json'),
+        }
+
+        conn.execute(
+            """
+            INSERT INTO tenant_app.assessment_reviews
+                (tenant_id, id, assessment_id, status, explanation_json, reviewer_notes)
+            VALUES (%s, %s, %s, 'draft', %s::jsonb, %s)
+            """,
+            (
+                _tenant(identity),
+                review_id,
+                assessment_uuid,
+                json.dumps(frozen_explanation),
+                body.reviewer_notes,
+            ),
+        )
+
+
+    return {
+        'id': review_id,
+        'case_id': str(case[0]),
+        'assessment_id': assessment_uuid,
+        'status': 'draft',
+        'version': 1,
+        'reviewer_notes': body.reviewer_notes,
+        'explanation': frozen_explanation,
+    }
+
+
+# Sprint 17C: authenticated professional review transitions
+
+@router.post('/cases/{case_id}/assessments/{assessment_id}/reviews/{review_id}/transition')
+def transition_postgres_review(
+    case_id: str,
+    assessment_id: str,
+    review_id: str,
+    body: ReviewTransitionRequest,
+    identity=Depends(require_identity),
+):
+    from .review_workflow import can_transition
+
+    require_role(identity, 'admin', 'reviewer')
+
+    try:
+        assessment_uuid = str(UUID(assessment_id))
+        review_uuid = str(UUID(review_id))
+    except (ValueError, TypeError):
+        raise HTTPException(404, 'Review not found') from None
+
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        case = _visible_case(conn, case_id, identity)
+
+        conn.execute(
+            "SELECT set_config('app.actor_id', %s, true)",
+            (identity['id'],),
+        )
+
+        row = conn.execute(
+            """
+            SELECT r.status, r.version
+            FROM tenant_app.assessment_reviews AS r
+            JOIN tenant_app.assessments AS a
+              ON a.tenant_id = r.tenant_id
+             AND a.id = r.assessment_id
+            WHERE r.id = %s
+              AND r.assessment_id = %s
+              AND a.case_id = %s
+            FOR UPDATE OF r
+            """,
+            (review_uuid, assessment_uuid, case[0]),
+        ).fetchone()
+
+        if row is None:
+            raise HTTPException(404, 'Review not found')
+
+        current_status, current_version = row
+
+        if current_version != body.expected_version:
+            raise HTTPException(
+                409, 'Stale review version: refresh before updating'
+            )
+
+        if not can_transition(current_status, body.status):
+            raise HTTPException(409, 'Invalid review status transition')
+
+        final = body.status in ('approved', 'rejected')
+
+        updated = conn.execute(
+            """
+            UPDATE tenant_app.assessment_reviews
+            SET status = %s,
+                version = version + 1,
+                reviewer_id = %s,
+                reviewer_notes = %s,
+                reviewed_at = CASE WHEN %s THEN clock_timestamp() ELSE NULL END,
+                updated_at = GREATEST(
+                    clock_timestamp(),
+                    updated_at + INTERVAL '1 microsecond'
+                )
+            WHERE id = %s
+            RETURNING status, version, reviewer_id, reviewer_notes, reviewed_at
+            """,
+            (
+                body.status,
+                identity['id'] if final else None,
+                body.reviewer_notes,
+                final,
+                review_uuid,
+            ),
+        ).fetchone()
+
+    return {
+        'id': review_uuid,
+        'assessment_id': assessment_uuid,
+        'case_id': str(case[0]),
+        'status': updated[0],
+        'version': updated[1],
+        'reviewer_id': updated[2],
+        'reviewer_notes': updated[3],
+        'reviewed_at': updated[4].isoformat() if updated[4] else None,
     }
