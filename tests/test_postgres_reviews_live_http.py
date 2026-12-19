@@ -180,6 +180,20 @@ def test_live_http_review_transition():
             "in_review": 0,
         }
 
+        # Sprint 20G: combined dashboard for an authorized reviewer.
+        dashboard_response = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/dashboard"
+        )
+        assert dashboard_response.status_code == 200, dashboard_response.text
+
+        dashboard = dashboard_response.json()
+        assert dashboard["summary"] == {
+            "total": 1,
+            "draft": 1,
+            "in_review": 0,
+        }
+        assert dashboard["queue"] == queue
+
         # Sprint 20C: filter draft reviews.
         draft_filter = TestClient(app).get(
             "/v1/postgres-pilot/reviews/queue?status=draft"
@@ -218,6 +232,15 @@ def test_live_http_review_transition():
 
         assert admin_queue.status_code == 200, admin_queue.text
         assert admin_queue.json()["total"] == 1
+
+        dashboard_response = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/dashboard"
+        )
+        assert dashboard_response.status_code == 200, dashboard_response.text
+        assert dashboard_response.json()["summary"]["total"] == 1
+        assert dashboard_response.json()["queue"]["total"] == 1
+        assert len(dashboard_response.json()["queue"]["items"]) == 1
+
         summary = TestClient(app).get(
             "/v1/postgres-pilot/reviews/summary"
         )
@@ -248,6 +271,48 @@ def test_live_http_review_transition():
         assert second_page.json()["limit"] == 1
         assert second_page.json()["offset"] == 1
         assert second_page.json()["items"] == []
+
+        # Sprint 20G: dashboard pagination and status filtering.
+        dashboard_page = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/dashboard",
+            params={"limit": 1, "offset": 1, "status": "in_review"},
+        )
+        assert dashboard_page.status_code == 200, dashboard_page.text
+        assert dashboard_page.json()["summary"] == {
+            "total": 1,
+            "draft": 1,
+            "in_review": 0,
+        }
+        assert dashboard_page.json()["queue"] == {
+            "items": [],
+            "total": 0,
+            "limit": 1,
+            "offset": 1,
+        }
+
+        dashboard_draft = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/dashboard",
+            params={"limit": 1, "offset": 0, "status": "draft"},
+        )
+        assert dashboard_draft.status_code == 200, dashboard_draft.text
+        assert dashboard_draft.json()["summary"]["total"] == 1
+        assert dashboard_draft.json()["queue"]["total"] == 1
+        assert dashboard_draft.json()["queue"]["items"][0]["id"] == review_id
+
+        for invalid_query in (
+            "limit=0",
+            "limit=101",
+            "offset=-1",
+            "limit=abc",
+            "status=approved",
+        ):
+            invalid_dashboard = TestClient(app).get(
+                f"/v1/postgres-pilot/reviews/dashboard?{invalid_query}"
+            )
+            assert invalid_dashboard.status_code == 422, (
+                invalid_query,
+                invalid_dashboard.text,
+            )
 
         # Sprint 20B: reject invalid pagination parameters.
         for invalid_query in (
@@ -280,6 +345,12 @@ def test_live_http_review_transition():
         )
         assert forbidden_summary.status_code == 403
 
+        forbidden_dashboard = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/dashboard"
+        )
+        assert forbidden_dashboard.status_code == 403
+
+
         assert forbidden_queue.status_code == 403, (
             forbidden_queue.text
         )
@@ -304,6 +375,15 @@ def test_live_http_review_transition():
 
         assert non_owner_queue.status_code == 200, non_owner_queue.text
         assert non_owner_queue.json()["total"] == 0
+
+        dashboard_response = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/dashboard"
+        )
+        assert dashboard_response.status_code == 200, dashboard_response.text
+        assert dashboard_response.json()["summary"]["total"] == 0
+        assert dashboard_response.json()["queue"]["total"] == 0
+        assert len(dashboard_response.json()["queue"]["items"]) == 0
+
         summary = TestClient(app).get(
             "/v1/postgres-pilot/reviews/summary"
         )
@@ -332,6 +412,15 @@ def test_live_http_review_transition():
         )
         assert cross_tenant_queue.json()["items"] == []
         assert cross_tenant_queue.json()["total"] == 0
+
+        dashboard_response = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/dashboard"
+        )
+        assert dashboard_response.status_code == 200, dashboard_response.text
+        assert dashboard_response.json()["summary"]["total"] == 0
+        assert dashboard_response.json()["queue"]["total"] == 0
+        assert len(dashboard_response.json()["queue"]["items"]) == 0
+
         summary = TestClient(app).get(
             "/v1/postgres-pilot/reviews/summary"
         )

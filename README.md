@@ -552,15 +552,51 @@ ownership restrictions, and review status transitions.
 No database migration or additional dependency was required.
 All tests use fictional applicant data.
 
+## Sprint 20G — Combined professional review dashboard
+
+Added a read-only PostgreSQL endpoint combining review summary counts
+and a paginated professional review queue:
+
+`GET /v1/postgres-pilot/reviews/dashboard`
+
+The response contains:
+
+- `summary`: `total`, `draft`, and `in_review` counts.
+- `queue`: `items`, `total`, `limit`, and `offset`.
+- Optional `status` filter: `draft` or `in_review`.
+- Pagination: `limit` defaults to 50 (range 1–100);
+  `offset` defaults to 0 (minimum 0).
+
+Summary counts remain unfiltered when a queue status filter is supplied.
+The queue uses descending creation time and review ID ordering.
+
+The dashboard reuses shared summary, queue, serialization, and SQL
+filtering helpers with the existing standalone endpoints.
+
+- Administrators can access reviews within their authorized tenant.
+- Reviewers can access reviews for cases they own.
+- Viewer-role requests are rejected with HTTP 403.
+- Tenant isolation remains enforced through PostgreSQL RLS.
+- Summary and queue queries execute within one tenant-scoped transaction.
+- Invalid pagination or status parameters return HTTP 422.
+- No applicant profiles or explanation payloads are returned.
+
+Live PostgreSQL HTTP tests verify authorization, tenant isolation,
+ownership restrictions, pagination, filtering, and response consistency.
+The standard regression suite passes with 236 tests and 2 skips.
+
+No database migration or additional dependency was required.
+All tests use fictional applicant data.
+
 ## Current development status
 
-- Completed and merged: Sprints 1–19 and Sprints 20A–20E.
-- Current development: Sprint 20F dashboard summary, pending merge.
-- Current development branch: `feature/sprint-20f-review-dashboard`.
-- Main branch: integrated through Sprint 20E.
+- Completed and merged: Sprints 1–19 and Sprints 20A–20F.
+- Current development: Sprint 20G combined dashboard, pending merge.
+- Current development branch: `feature/sprint-20g-dashboard-integration`.
+- Main branch: integrated through Sprint 20F.
 - Standard regression baseline: **236 passed, 2 skipped**.
 - Live PostgreSQL integration tests: **2 passed** when explicitly enabled.
-- Next: Sprint 20G — dashboard integration and usability improvements.
+- Next: Sprint 20H — scope to be determined.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until

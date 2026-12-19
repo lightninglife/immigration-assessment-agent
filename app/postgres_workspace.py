@@ -559,6 +559,72 @@ WHERE r.status IN ('draft', 'in_review')
 """
 
 
+def _review_queue(conn, identity, limit, offset, status):
+    """Fetch the authorized, paginated professional review queue."""
+    total = conn.execute(
+        f"""
+        SELECT COUNT(*)
+{_REVIEW_QUEUE_FILTER_SQL}
+        """,
+        (status, status, identity['role'], identity['id']),
+    ).fetchone()[0]
+
+    rows = conn.execute(
+        f"""
+        SELECT r.id, c.id, a.id, r.status, r.version,
+               r.reviewer_id, r.created_at, r.updated_at
+{_REVIEW_QUEUE_FILTER_SQL}
+        ORDER BY r.created_at DESC, r.id DESC
+        LIMIT %s OFFSET %s
+        """,
+        (status, status, identity['role'], identity['id'], limit, offset),
+    ).fetchall()
+
+    return {
+        'items': _serialize_review_queue_items(rows),
+        'total': total,
+        'limit': limit,
+        'offset': offset,
+    }
+
+
+def _review_summary(conn, identity):
+    """Count pending reviews visible to the authorized professional."""
+    row = conn.execute(
+        f"""
+        SELECT
+            COUNT(*),
+            COUNT(*) FILTER (WHERE r.status = 'draft'),
+            COUNT(*) FILTER (WHERE r.status = 'in_review')
+{_REVIEW_QUEUE_FILTER_SQL}
+        """,
+        (None, None, identity['role'], identity['id']),
+    ).fetchone()
+
+    return {
+        'total': row[0],
+        'draft': row[1],
+        'in_review': row[2],
+    }
+
+
+def _serialize_review_queue_items(rows):
+    """Convert review queue database rows into API response items."""
+    return [
+        {
+            'id': str(row[0]),
+            'case_id': str(row[1]),
+            'assessment_id': str(row[2]),
+            'status': row[3],
+            'version': row[4],
+            'reviewer_id': row[5],
+            'created_at': row[6].isoformat(),
+            'updated_at': row[7].isoformat(),
+        }
+        for row in rows
+    ]
+
+
 # Sprint 20F: read-only professional review dashboard summary
 
 @router.get('/reviews/summary')
@@ -568,21 +634,28 @@ def get_postgres_review_summary(
     require_role(identity, 'admin', 'reviewer')
 
     with adapter().tenant_transaction(_tenant(identity)) as conn:
-        row = conn.execute(
-            f"""
-            SELECT
-                COUNT(*),
-                COUNT(*) FILTER (WHERE r.status = 'draft'),
-                COUNT(*) FILTER (WHERE r.status = 'in_review')
-{_REVIEW_QUEUE_FILTER_SQL}
-            """,
-            (None, None, identity['role'], identity['id']),
-        ).fetchone()
+        return _review_summary(conn, identity)
+
+
+# Sprint 20G: combined professional review dashboard
+
+@router.get('/reviews/dashboard')
+def get_postgres_review_dashboard(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    status: Literal['draft', 'in_review'] | None = Query(None),
+    identity=Depends(require_identity),
+):
+    require_role(identity, 'admin', 'reviewer')
+
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        summary = _review_summary(conn, identity)
+
+        queue = _review_queue(conn, identity, limit, offset, status)
 
     return {
-        'total': row[0],
-        'draft': row[1],
-        'in_review': row[2],
+        'summary': summary,
+        'queue': queue,
     }
 
 
@@ -598,43 +671,7 @@ def list_postgres_review_queue(
     require_role(identity, 'admin', 'reviewer')
 
     with adapter().tenant_transaction(_tenant(identity)) as conn:
-        total = conn.execute(
-            f'''
-            SELECT COUNT(*)
-{_REVIEW_QUEUE_FILTER_SQL}
-            ''',
-            (status, status, identity['role'], identity['id']),
-        ).fetchone()[0]
-
-        rows = conn.execute(
-            f"""
-            SELECT r.id, c.id, a.id, r.status, r.version,
-                   r.reviewer_id, r.created_at, r.updated_at
-{_REVIEW_QUEUE_FILTER_SQL}
-            ORDER BY r.created_at DESC, r.id DESC
-            LIMIT %s OFFSET %s
-            """,
-            (status, status, identity['role'], identity['id'], limit, offset),
-        ).fetchall()
-
-    return {
-        'items': [
-            {
-                'id': str(row[0]),
-                'case_id': str(row[1]),
-                'assessment_id': str(row[2]),
-                'status': row[3],
-                'version': row[4],
-                'reviewer_id': row[5],
-                'created_at': row[6].isoformat(),
-                'updated_at': row[7].isoformat(),
-            }
-            for row in rows
-        ],
-        'total': total,
-        'limit': limit,
-        'offset': offset,
-    }
+        return _review_queue(conn, identity, limit, offset, status)
 
 
 # Sprint 19A: read-only professional review listing
