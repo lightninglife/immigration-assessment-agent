@@ -506,15 +506,33 @@ non-owners, other tenants, status filters, and pagination.
 No database schema migration or new dependency was required.
 Only fictional applicant data is used.
 
+## Sprint 20E — Shared review queue filtering
+
+Refactored the PostgreSQL professional review queue to reuse a single
+SQL fragment for its count and paginated listing queries.
+
+- Shared joins between reviews, assessments, and cases.
+- Shared pending-review status filtering.
+- Shared administrator and reviewer ownership restrictions.
+- Existing PostgreSQL tenant isolation remains enforced.
+- SQL parameters remain bound through `conn.execute()`.
+- No changes to API response fields or pagination behavior.
+
+The refactoring reduces the risk of count and listing queries
+developing inconsistent authorization or filtering conditions.
+
+No database migration or additional dependency was required.
+All tests use fictional applicant data.
+
 ## Current development status
 
-- Completed and merged: Sprints 1–19 and Sprints 20A–20C.
-- Current development: Sprint 20D pagination metadata, pending merge.
-- Current development branch: `feature/sprint-20d-review-queue-metadata`.
-- Main branch: integrated through Sprint 20C.
+- Completed and merged: Sprints 1–19 and Sprints 20A–20D.
+- Current development: Sprint 20E shared queue filtering, pending merge.
+- Current development branch: `feature/sprint-20e-shared-queue-filters`.
+- Main branch: integrated through Sprint 20D.
 - Standard regression baseline: **236 passed, 2 skipped**.
 - Live PostgreSQL integration tests: **2 passed** when explicitly enabled.
-- Next: Sprint 20E — shared queue filtering and dashboard preparation.
+- Next: Sprint 20F — professional review dashboard preparation.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until
