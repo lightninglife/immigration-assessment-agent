@@ -173,6 +173,69 @@ def create_additional_review_fixtures(tenant_id, case_id, count=3):
     return records
 
 
+def create_multi_case_review_fixtures(tenant_id):
+    """Create fictional reviews across separately owned cases."""
+    from uuid import UUID, uuid4
+
+    tenant_id = str(UUID(tenant_id))
+    records = [
+        {
+            "case_id": str(uuid4()),
+            "assessment_id": str(uuid4()),
+            "review_id": str(uuid4()),
+            "owner_id": owner,
+        }
+        for owner in (
+            "fictional-reviewer-002",
+            "fictional-reviewer-001",
+        )
+    ]
+
+    statements = ["BEGIN;"]
+
+    for record in records:
+        statements.append(f"""
+            INSERT INTO tenant_app.cases (
+                tenant_id, id, applicant_id, owner_id
+            )
+            VALUES (
+                '{tenant_id}', '{record["case_id"]}',
+                'fictional-multi-case-applicant',
+                '{record["owner_id"]}'
+            );
+        """)
+        statements.append(f"""
+            INSERT INTO tenant_app.assessments (
+                tenant_id, id, case_id, result_json
+            )
+            VALUES (
+                '{tenant_id}', '{record["assessment_id"]}',
+                '{record["case_id"]}', '{{}}'::jsonb
+            );
+        """)
+
+    statements.extend([
+        "SET LOCAL ROLE app_runtime;",
+        f"SELECT set_config('app.tenant_id', '{tenant_id}', true);",
+        "SELECT set_config('app.actor_id', 'fictional-reviewer-001', true);",
+    ])
+
+    for record in records:
+        statements.append(f"""
+            INSERT INTO tenant_app.assessment_reviews (
+                tenant_id, id, assessment_id, explanation_json
+            )
+            VALUES (
+                '{tenant_id}', '{record["review_id"]}',
+                '{record["assessment_id"]}', '{{}}'::jsonb
+            );
+        """)
+
+    statements.append("COMMIT;")
+    run_admin_sql(chr(10).join(statements))
+    return records
+
+
 @pytest.mark.skipif(
     os.getenv("IMMIGRATION_PG_LIVE_TESTS") != "1",
     reason="Live PostgreSQL integration tests are opt-in",
@@ -987,6 +1050,233 @@ def test_live_http_dashboard_multiple_reviews():
             item["id"]
             for item in admin_dashboard.json()["queue"]["items"]
         } == pending_ids
+
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(require_identity, None)
+        else:
+            app.dependency_overrides[require_identity] = previous
+
+        if tenant_id is not None:
+            cleanup_review_fixture(tenant_id)
+
+        cached_adapter = workspace.adapter
+        if hasattr(cached_adapter, "cache_clear"):
+            cached = cached_adapter.cache_info()
+            if cached.currsize:
+                cached_adapter().pool.close()
+            cached_adapter.cache_clear()
+
+
+@pytest.mark.skipif(
+    os.getenv("IMMIGRATION_PG_LIVE_TESTS") != "1",
+    reason="Live PostgreSQL integration tests are opt-in",
+)
+def test_live_http_dashboard_multi_case_ownership():
+    """Verify reviewer ownership across multiple fictional cases."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.security import require_identity
+    from app import postgres_workspace as workspace
+
+    tenant_id = None
+    previous = app.dependency_overrides.get(require_identity)
+
+    try:
+        tenant_id, case_id, assessment_id, review_id = (
+            create_review_fixture()
+        )
+        additional = create_multi_case_review_fixtures(tenant_id)
+
+        records = [
+            {
+                "case_id": case_id,
+                "review_id": review_id,
+                "owner_id": "fictional-reviewer-001",
+            },
+            *additional,
+        ]
+
+        client = TestClient(app)
+
+        for reviewer_id, expected_count in (
+            ("fictional-reviewer-001", 2),
+            ("fictional-reviewer-002", 1),
+        ):
+            app.dependency_overrides[require_identity] = (
+                lambda reviewer_id=reviewer_id: {
+                    "id": reviewer_id,
+                    "role": "reviewer",
+                    "tenant_id": tenant_id,
+                }
+            )
+
+            response = client.get(
+                "/v1/postgres-pilot/reviews/dashboard"
+            )
+            assert response.status_code == 200, response.text
+
+            data = response.json()
+            assert data["summary"] == {
+                "total": expected_count,
+                "draft": expected_count,
+                "in_review": 0,
+            }
+            assert data["queue"]["total"] == expected_count
+
+            expected_ids = {
+                record["review_id"]
+                for record in records
+                if record["owner_id"] == reviewer_id
+            }
+            actual_ids = {
+                item["id"]
+                for item in data["queue"]["items"]
+            }
+            assert actual_ids == expected_ids
+
+            # Pagination must operate only on authorized reviews.
+            paginated_ids = set()
+
+            for offset in range(expected_count + 2):
+                page = client.get(
+                    "/v1/postgres-pilot/reviews/dashboard",
+                    params={"limit": 1, "offset": offset},
+                )
+                assert page.status_code == 200, page.text
+
+                page_data = page.json()
+                assert page_data["summary"]["total"] == expected_count
+                assert page_data["queue"]["total"] == expected_count
+
+                items = page_data["queue"]["items"]
+
+                if offset < expected_count:
+                    assert len(items) == 1
+                    paginated_ids.add(items[0]["id"])
+                    assert items[0]["id"] in expected_ids
+                else:
+                    assert items == []
+
+            assert paginated_ids == expected_ids
+
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-admin-001",
+            "role": "admin",
+            "tenant_id": tenant_id,
+        }
+
+        admin_response = client.get(
+            "/v1/postgres-pilot/reviews/dashboard"
+        )
+        assert admin_response.status_code == 200, admin_response.text
+
+        admin_data = admin_response.json()
+        assert admin_data["summary"] == {
+            "total": 3,
+            "draft": 3,
+            "in_review": 0,
+        }
+        assert admin_data["queue"]["total"] == 3
+        assert {
+            item["id"]
+            for item in admin_data["queue"]["items"]
+        } == {record["review_id"] for record in records}
+
+        # Transition Reviewer 002's review using the real HTTP API.
+        reviewer_002 = next(
+            record for record in records
+            if record["owner_id"] == "fictional-reviewer-002"
+        )
+
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-reviewer-002",
+            "role": "reviewer",
+            "tenant_id": tenant_id,
+        }
+
+        transition = client.post(
+            f"/v1/postgres-pilot/cases/{reviewer_002['case_id']}"
+            f"/assessments/{reviewer_002['assessment_id']}"
+            f"/reviews/{reviewer_002['review_id']}/transition",
+            json={"status": "in_review", "expected_version": 1},
+        )
+        assert transition.status_code == 200, transition.text
+
+        for reviewer_id, expected_summary in (
+            (
+                "fictional-reviewer-001",
+                {"total": 2, "draft": 2, "in_review": 0},
+            ),
+            (
+                "fictional-reviewer-002",
+                {"total": 1, "draft": 0, "in_review": 1},
+            ),
+            (
+                "fictional-admin-001",
+                {"total": 3, "draft": 2, "in_review": 1},
+            ),
+        ):
+            role = "admin" if reviewer_id == "fictional-admin-001" else "reviewer"
+
+            app.dependency_overrides[require_identity] = (
+                lambda reviewer_id=reviewer_id, role=role: {
+                    "id": reviewer_id,
+                    "role": role,
+                    "tenant_id": tenant_id,
+                }
+            )
+
+            for status in ("draft", "in_review"):
+                response = client.get(
+                    "/v1/postgres-pilot/reviews/dashboard",
+                    params={"status": status},
+                )
+                assert response.status_code == 200, response.text
+
+                data = response.json()
+                assert data["summary"] == expected_summary
+                assert data["queue"]["total"] == expected_summary[status]
+                assert len(data["queue"]["items"]) == expected_summary[status]
+                assert all(
+                    item["status"] == status
+                    for item in data["queue"]["items"]
+                )
+
+        # A different tenant must not see any of these reviews.
+        from uuid import uuid4
+
+        other_tenant_id = str(uuid4())
+
+        for role in ("reviewer", "admin"):
+            app.dependency_overrides[require_identity] = (
+                lambda role=role: {
+                    "id": "fictional-other-tenant-user",
+                    "role": role,
+                    "tenant_id": other_tenant_id,
+                }
+            )
+
+            for params in (
+                {},
+                {"status": "draft"},
+                {"status": "in_review"},
+                {"limit": 1, "offset": 1},
+            ):
+                response = client.get(
+                    "/v1/postgres-pilot/reviews/dashboard",
+                    params=params,
+                )
+                assert response.status_code == 200, response.text
+
+                data = response.json()
+                assert data["summary"] == {
+                    "total": 0,
+                    "draft": 0,
+                    "in_review": 0,
+                }
+                assert data["queue"]["total"] == 0
+                assert data["queue"]["items"] == []
 
     finally:
         if previous is None:
