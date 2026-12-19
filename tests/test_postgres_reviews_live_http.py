@@ -4,7 +4,6 @@ import os
 
 import pytest
 
-
 @pytest.mark.skipif(
     os.getenv("IMMIGRATION_PG_LIVE_TESTS") != "1",
     reason="Live PostgreSQL integration tests are opt-in",
@@ -14,7 +13,6 @@ def test_live_postgres_configuration():
     assert os.getenv("IMMIGRATION_PG_PILOT_DATABASE_URL"), (
         "Restricted PostgreSQL pilot connection URL is required"
     )
-
 
 def run_admin_sql(sql: str) -> str:
     """Execute fixture SQL as PostgreSQL admin inside Docker."""
@@ -38,7 +36,6 @@ def run_admin_sql(sql: str) -> str:
         timeout=30,
     )
     return result.stdout.strip()
-
 
 def cleanup_review_fixture(tenant_id: str) -> None:
     """Remove only records belonging to this fictional test tenant."""
@@ -66,7 +63,6 @@ def cleanup_review_fixture(tenant_id: str) -> None:
 
         COMMIT;
     """)
-
 
 def create_review_fixture():
     """Create isolated fictional records for a live review test."""
@@ -127,7 +123,6 @@ def create_review_fixture():
 
     return tenant_id, case_id, assessment_id, review_id
 
-
 @pytest.mark.skipif(
     os.getenv("IMMIGRATION_PG_LIVE_TESTS") != "1",
     reason="Live PostgreSQL integration tests are opt-in",
@@ -174,6 +169,17 @@ def test_live_http_review_transition():
         assert queued["updated_at"]
         assert "explanation" not in queued
 
+        # Sprint 20F: dashboard summary for an authorized reviewer.
+        summary_response = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/summary"
+        )
+        assert summary_response.status_code == 200, summary_response.text
+        assert summary_response.json() == {
+            "total": 1,
+            "draft": 1,
+            "in_review": 0,
+        }
+
         # Sprint 20C: filter draft reviews.
         draft_filter = TestClient(app).get(
             "/v1/postgres-pilot/reviews/queue?status=draft"
@@ -212,6 +218,12 @@ def test_live_http_review_transition():
 
         assert admin_queue.status_code == 200, admin_queue.text
         assert admin_queue.json()["total"] == 1
+        summary = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/summary"
+        )
+        assert summary.status_code == 200, summary.text
+        assert summary.json() == {'total': 1, 'draft': 1, 'in_review': 0}
+
         assert len(admin_queue.json()["items"]) == 1
         assert admin_queue.json()["items"][0]["id"] == review_id
 
@@ -263,6 +275,11 @@ def test_live_http_review_transition():
             "/v1/postgres-pilot/reviews/queue"
         )
 
+        forbidden_summary = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/summary"
+        )
+        assert forbidden_summary.status_code == 403
+
         assert forbidden_queue.status_code == 403, (
             forbidden_queue.text
         )
@@ -287,6 +304,12 @@ def test_live_http_review_transition():
 
         assert non_owner_queue.status_code == 200, non_owner_queue.text
         assert non_owner_queue.json()["total"] == 0
+        summary = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/summary"
+        )
+        assert summary.status_code == 200, summary.text
+        assert summary.json() == {'total': 0, 'draft': 0, 'in_review': 0}
+
         assert non_owner_queue.json()["items"] == []
 
         # Sprint 20A: another tenant must see an empty queue.
@@ -309,6 +332,11 @@ def test_live_http_review_transition():
         )
         assert cross_tenant_queue.json()["items"] == []
         assert cross_tenant_queue.json()["total"] == 0
+        summary = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/summary"
+        )
+        assert summary.status_code == 200, summary.text
+        assert summary.json() == {'total': 0, 'draft': 0, 'in_review': 0}
 
         # Restore the case owner for subsequent workflow tests.
         app.dependency_overrides[require_identity] = lambda: {
@@ -356,6 +384,12 @@ def test_live_http_review_transition():
         )
         assert in_review_filter.status_code == 200, in_review_filter.text
         assert in_review_filter.json()["total"] == 1
+        summary = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/summary"
+        )
+        assert summary.status_code == 200, summary.text
+        assert summary.json() == {'total': 1, 'draft': 0, 'in_review': 1}
+
         assert [item["id"] for item in in_review_filter.json()["items"]] == [
             review_id
         ]
@@ -406,8 +440,13 @@ def test_live_http_review_transition():
 
         approved_queue = approved_queue_response.json()
         assert approved_queue["total"] == 0
-        assert approved_queue["items"] == []
+        summary = TestClient(app).get(
+            "/v1/postgres-pilot/reviews/summary"
+        )
+        assert summary.status_code == 200, summary.text
+        assert summary.json() == {'total': 0, 'draft': 0, 'in_review': 0}
 
+        assert approved_queue["items"] == []
 
         final_state = run_admin_sql(f"""
             SELECT status, version, reviewer_id, reviewer_notes,

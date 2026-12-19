@@ -559,6 +559,33 @@ WHERE r.status IN ('draft', 'in_review')
 """
 
 
+# Sprint 20F: read-only professional review dashboard summary
+
+@router.get('/reviews/summary')
+def get_postgres_review_summary(
+    identity=Depends(require_identity),
+):
+    require_role(identity, 'admin', 'reviewer')
+
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        row = conn.execute(
+            f"""
+            SELECT
+                COUNT(*),
+                COUNT(*) FILTER (WHERE r.status = 'draft'),
+                COUNT(*) FILTER (WHERE r.status = 'in_review')
+{_REVIEW_QUEUE_FILTER_SQL}
+            """,
+            (None, None, identity['role'], identity['id']),
+        ).fetchone()
+
+    return {
+        'total': row[0],
+        'draft': row[1],
+        'in_review': row[2],
+    }
+
+
 # Sprint 20A: professional review queue
 
 @router.get('/reviews/queue')
