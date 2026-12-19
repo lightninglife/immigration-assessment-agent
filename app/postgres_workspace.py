@@ -955,12 +955,27 @@ def get_postgres_review_history(
 # Sprint 20S: bounded, authorized review audit-history CSV export.
 
 def _csv_safe(value):
-    """Prevent spreadsheet formula execution in exported text fields."""
+    """Prefix potentially executable spreadsheet values."""
     if value is None:
         return ""
+
+    import unicodedata
+
     text = str(value)
-    if text.lstrip().startswith(("=", "+", "-", "@")):
+
+    # Ignore leading whitespace, control and formatting characters
+    # when detecting spreadsheet formula prefixes.
+    candidate = text.lstrip()
+
+    while candidate and (
+        candidate[0].isspace()
+        or unicodedata.category(candidate[0]) in ("Cc", "Cf")
+    ):
+        candidate = candidate[1:]
+
+    if candidate.startswith(("=", "+", "-", "@")):
         return "'" + text
+
     return text
 
 
