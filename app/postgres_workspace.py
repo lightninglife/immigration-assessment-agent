@@ -540,6 +540,66 @@ def create_postgres_review(
     }
 
 
+
+# Sprint 19A: read-only professional review listing
+
+@router.get('/cases/{case_id}/assessments/{assessment_id}/reviews')
+def list_postgres_reviews(
+    case_id: str,
+    assessment_id: str,
+    identity=Depends(require_identity),
+):
+    require_role(identity, 'admin', 'reviewer')
+
+    try:
+        assessment_uuid = str(UUID(assessment_id))
+    except (ValueError, TypeError):
+        raise HTTPException(404, 'Assessment not found') from None
+
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        case = _visible_case(conn, case_id, identity)
+
+        assessment = conn.execute(
+            """
+            SELECT id FROM tenant_app.assessments
+            WHERE id = %s AND case_id = %s
+            """,
+            (assessment_uuid, case[0]),
+        ).fetchone()
+
+        if assessment is None:
+            raise HTTPException(404, 'Assessment not found')
+
+        rows = conn.execute(
+            """
+            SELECT id, status, version, reviewer_id, reviewer_notes,
+                   created_at, updated_at, reviewed_at
+            FROM tenant_app.assessment_reviews
+            WHERE assessment_id = %s
+            ORDER BY created_at DESC, id DESC
+            """,
+            (assessment_uuid,),
+        ).fetchall()
+
+    return {
+        'items': [
+            {
+                'id': str(row[0]),
+                'case_id': str(case[0]),
+                'assessment_id': assessment_uuid,
+                'status': row[1],
+                'version': row[2],
+                'reviewer_id': row[3],
+                'reviewer_notes': row[4],
+                'created_at': row[5].isoformat(),
+                'updated_at': row[6].isoformat(),
+                'reviewed_at': row[7].isoformat() if row[7] else None,
+            }
+            for row in rows
+        ]
+    }
+
+
 # Sprint 17C: authenticated professional review transitions
 
 @router.post('/cases/{case_id}/assessments/{assessment_id}/reviews/{review_id}/transition')

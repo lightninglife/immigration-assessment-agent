@@ -224,6 +224,30 @@ def test_live_http_review_transition():
             "in_review|approved",
         ]
 
+        # Sprint 19A: retrieve the approved review through HTTP.
+        review_list = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews"
+        )
+
+        assert review_list.status_code == 200, review_list.text
+
+        items = review_list.json()["items"]
+        assert len(items) == 1
+
+        listed = items[0]
+        assert listed["id"] == review_id
+        assert listed["case_id"] == case_id
+        assert listed["assessment_id"] == assessment_id
+        assert listed["status"] == "approved"
+        assert listed["version"] == 3
+        assert listed["reviewer_id"] == "fictional-reviewer-001"
+        assert listed["reviewer_notes"] == "Fictional approval verified"
+        assert listed["reviewed_at"] is not None
+        assert listed["created_at"]
+        assert listed["updated_at"]
+        assert "explanation" not in listed
+
         # Reject a stale update after the review reaches version 3.
         stale = TestClient(app).post(
             f"/v1/postgres-pilot/cases/{case_id}/assessments/"
@@ -278,6 +302,14 @@ def test_live_http_review_transition():
         )
 
         assert cross_tenant.status_code == 404, cross_tenant.text
+
+        # Sprint 19A: cross-tenant review listing must be denied.
+        cross_tenant_list = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews"
+        )
+
+        assert cross_tenant_list.status_code == 404, cross_tenant_list.text
 
         isolated_state = run_admin_sql(f"""
             SELECT status, version
