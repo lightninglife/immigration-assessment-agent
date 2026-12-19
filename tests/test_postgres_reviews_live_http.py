@@ -694,6 +694,68 @@ def test_live_http_review_transition():
             for item in history_items
         )
 
+        # Sprint 20N: malformed audit-history identifiers return 404.
+        malformed_history_urls = [
+            (
+                f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+                f"{assessment_id}/reviews/not-a-uuid/history"
+            ),
+            (
+                f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+                f"not-a-uuid/reviews/{review_id}/history"
+            ),
+            (
+                f"/v1/postgres-pilot/cases/not-a-uuid/assessments/"
+                f"{assessment_id}/reviews/{review_id}/history"
+            ),
+        ]
+
+        for malformed_url in malformed_history_urls:
+            malformed_response = TestClient(app).get(malformed_url)
+            assert malformed_response.status_code == 404, (
+                malformed_response.text
+            )
+
+        # Sprint 20N: mismatched review resources return 404.
+        from uuid import uuid4
+
+        unrelated_assessment_id = str(uuid4())
+        unrelated_review_id = str(uuid4())
+
+        mismatched_history_urls = [
+            (
+                f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+                f"{unrelated_assessment_id}/reviews/{review_id}/history"
+            ),
+            (
+                f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+                f"{assessment_id}/reviews/{unrelated_review_id}/history"
+            ),
+        ]
+
+        for mismatched_url in mismatched_history_urls:
+            mismatched_response = TestClient(app).get(mismatched_url)
+            assert mismatched_response.status_code == 404, (
+                mismatched_response.text
+            )
+
+        # Sprint 20N: viewer role cannot access review audit history.
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-reviewer-001",
+            "role": "viewer",
+            "tenant_id": tenant_id,
+        }
+
+        viewer_history = TestClient(app).get(history_url)
+        assert viewer_history.status_code == 403, viewer_history.text
+
+        # Restore authorized reviewer identity for subsequent tests.
+        app.dependency_overrides[require_identity] = lambda: {
+            "id": "fictional-reviewer-001",
+            "role": "reviewer",
+            "tenant_id": tenant_id,
+        }
+
         # Sprint 20A: approved reviews must leave the pending queue.
         approved_queue_response = TestClient(app).get(
             "/v1/postgres-pilot/reviews/queue"

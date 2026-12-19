@@ -653,6 +653,19 @@ Live PostgreSQL HTTP tests verify authorized retrieval, event ordering, actor at
 
 No database migration or additional dependency was required.
 
+## Sprint 20N — Review audit-history security hardening
+
+Expanded live PostgreSQL HTTP integration tests for the review audit-history API introduced in Sprint 20M.
+
+Security coverage includes:
+
+- Malformed case, assessment, and review UUIDs return HTTP 404.
+- Valid but unrelated assessment and review UUIDs return HTTP 404.
+- Viewer-role requests return HTTP 403, including when the user owns the case.
+- Existing authorized reviewer, case-ownership, and cross-tenant isolation tests remain passing.
+
+No application code, database migration, or additional dependency was required. All tests use fictional data.
+
 ## Current development status
 
 - Completed and merged: Sprints 1–19 and Sprints 20A–20M.
@@ -661,7 +674,8 @@ No database migration or additional dependency was required.
 - Main branch: synchronized through commit `7d1df8d`.
 - Standard regression baseline: **236 passed, 5 skipped, 1 warning**.
 - Live PostgreSQL integration tests: **5 passed, 5 warnings** when explicitly enabled.
-- Next: Sprint 20N — scope to be determined.
+- Current development: Sprint 20N — security tests passed; pending pull request and merge.
+- Next: Sprint 20O — scope to be determined.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until appropriate security, privacy, compliance, and professional oversight requirements are satisfied.
