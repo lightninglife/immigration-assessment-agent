@@ -1452,6 +1452,25 @@ def test_live_http_dashboard_two_populated_tenants():
                     transition_response.text
                 )
 
+                # A denied transition must not mutate the target review.
+                review_state = run_admin_sql(f"""
+                    SELECT status, version
+                    FROM tenant_app.assessment_reviews
+                    WHERE tenant_id = '{other["tenant_id"]}'
+                      AND id = '{other["review_id"]}';
+                """)
+                assert review_state == "draft|1"
+
+                # Nor may it create unauthorized audit events.
+                review_events = run_admin_sql(f"""
+                    SELECT COALESCE(from_status, 'NULL'), to_status
+                    FROM tenant_app.assessment_review_events
+                    WHERE tenant_id = '{other["tenant_id"]}'
+                      AND review_id = '{other["review_id"]}'
+                    ORDER BY created_at;
+                """)
+                assert review_events.splitlines() == ["NULL|draft"]
+
     finally:
         if previous is None:
             app.dependency_overrides.pop(require_identity, None)
