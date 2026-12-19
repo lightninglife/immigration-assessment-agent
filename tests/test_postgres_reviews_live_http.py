@@ -695,6 +695,83 @@ def test_live_http_review_transition():
             for item in history_items
         )
 
+        # Sprint 20S: authorized audit-history CSV export.
+        import csv
+        import io
+
+        export_response = TestClient(app).get(history_url + "/export")
+
+        assert export_response.status_code == 200, export_response.text
+        assert export_response.headers["content-type"].startswith("text/csv")
+        assert "attachment" in export_response.headers[
+            "content-disposition"
+        ].lower()
+
+        exported_rows = list(
+            csv.DictReader(io.StringIO(export_response.text))
+        )
+        assert len(exported_rows) == 3
+        assert list(exported_rows[0]) == [
+            "id",
+            "actor_id",
+            "from_status",
+            "to_status",
+            "notes",
+            "created_at",
+        ]
+        assert [
+            row["id"] for row in exported_rows
+        ] == [item["id"] for item in history_items]
+        assert [
+            row["to_status"] for row in exported_rows
+        ] == ["draft", "in_review", "approved"]
+
+        # Sprint 20S: public JSON pagination remains capped at 100.
+        oversized_json_page = TestClient(app).get(
+            history_url,
+            params={"limit": 101},
+        )
+        assert oversized_json_page.status_code == 422, (
+            oversized_json_page.text
+        )
+
+        # Sprint 20S: CSV export respects UTC date filters.
+        export_date = history_items[0]["created_at"][:10]
+
+        dated_export = TestClient(app).get(
+            history_url + "/export",
+            params={
+                "from_date": export_date,
+                "to_date": export_date,
+            },
+        )
+        assert dated_export.status_code == 200, dated_export.text
+
+        dated_rows = list(
+            csv.DictReader(io.StringIO(dated_export.text))
+        )
+        assert [row["id"] for row in dated_rows] == [
+            item["id"] for item in history_items
+        ]
+
+        empty_export = TestClient(app).get(
+            history_url + "/export",
+            params={"to_date": "2000-01-01"},
+        )
+        assert empty_export.status_code == 200, empty_export.text
+        assert list(
+            csv.DictReader(io.StringIO(empty_export.text))
+        ) == []
+
+        invalid_export = TestClient(app).get(
+            history_url + "/export",
+            params={
+                "from_date": "2026-12-20",
+                "to_date": "2026-12-19",
+            },
+        )
+        assert invalid_export.status_code == 422
+
         # Sprint 20O: audit-history pagination preserves event ordering.
         first_page_response = TestClient(app).get(
             history_url, params={"limit": 2, "offset": 0}
@@ -880,6 +957,10 @@ def test_live_http_review_transition():
 
         viewer_history = TestClient(app).get(history_url)
         assert viewer_history.status_code == 403, viewer_history.text
+
+        # Sprint 20S: viewers cannot export audit history.
+        viewer_export = TestClient(app).get(history_url + "/export")
+        assert viewer_export.status_code == 403, viewer_export.text
 
         # Sprint 20P: pagination cannot bypass viewer-role restrictions.
         for params in ({'limit': 100, 'offset': 0},
@@ -1086,6 +1167,13 @@ def test_live_http_review_transition():
             non_owner_history.text
         )
 
+        # Sprint 20S: non-owner reviewers cannot export audit history.
+        non_owner_export = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews/{review_id}/history/export"
+        )
+        assert non_owner_export.status_code == 404, non_owner_export.text
+
         # Sprint 20P: pagination cannot bypass case ownership.
         for params in ({'limit': 100, 'offset': 0},
                        {'limit': 100, 'offset': 10000}):
@@ -1125,6 +1213,15 @@ def test_live_http_review_transition():
         )
         assert cross_tenant_history.status_code == 404, (
             cross_tenant_history.text
+        )
+
+        # Sprint 20S: cross-tenant CSV export must be denied.
+        cross_tenant_export = TestClient(app).get(
+            f"/v1/postgres-pilot/cases/{case_id}/assessments/"
+            f"{assessment_id}/reviews/{review_id}/history/export"
+        )
+        assert cross_tenant_export.status_code == 404, (
+            cross_tenant_export.text
         )
 
         # Sprint 20P: pagination cannot bypass tenant isolation.

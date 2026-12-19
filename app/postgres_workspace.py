@@ -5,6 +5,8 @@ server-side tenant UUID. RLS applies to all pilot case operations.
 """
 
 from typing import Literal
+import csv
+import io
 import json
 import hashlib
 import os
@@ -12,6 +14,7 @@ from uuid import UUID, uuid4
 from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from .security import require_identity, require_role
 from .review_models import CreateReviewRequest, ReviewTransitionRequest
 from .workspace import CaseInput, CaseUpdate, DocumentInput, DocumentUpdate, require_consent
@@ -842,6 +845,10 @@ def get_postgres_review_history(
     to_date: date | None = Query(default=None),
     identity=Depends(require_identity),
 ):
+    # Internal CSV export may request up to 1000 events.
+    # Public HTTP requests remain constrained to 1-100 by FastAPI.
+    if not isinstance(limit, int) or not 1 <= limit <= 1000:
+        raise HTTPException(422, 'Invalid audit-history limit')
     require_role(identity, 'admin', 'reviewer')
 
     if from_date and to_date and from_date > to_date:
@@ -943,3 +950,75 @@ def get_postgres_review_history(
             for row in rows
         ],
     }
+
+
+# Sprint 20S: bounded, authorized review audit-history CSV export.
+
+def _csv_safe(value):
+    """Prevent spreadsheet formula execution in exported text fields."""
+    if value is None:
+        return ""
+    text = str(value)
+    if text.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
+
+
+@router.get(
+    "/cases/{case_id}/assessments/{assessment_id}/reviews/"
+    "{review_id}/history/export"
+)
+def export_postgres_review_history(
+    case_id: str,
+    assessment_id: str,
+    review_id: str,
+    from_date: date | None = Query(default=None),
+    to_date: date | None = Query(default=None),
+    identity=Depends(require_identity),
+):
+    export_limit = 1000
+
+    history = get_postgres_review_history(
+        case_id=case_id,
+        assessment_id=assessment_id,
+        review_id=review_id,
+        limit=export_limit,
+        offset=0,
+        from_date=from_date,
+        to_date=to_date,
+        identity=identity,
+    )
+
+    if history["total"] > export_limit or history["has_more"]:
+        raise HTTPException(
+            status_code=413,
+            detail="Audit history exceeds the CSV export limit of 1000 events",
+        )
+
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    columns = [
+        "id",
+        "actor_id",
+        "from_status",
+        "to_status",
+        "notes",
+        "created_at",
+    ]
+    writer.writerow(columns)
+
+    for event in history["items"]:
+        writer.writerow([
+            _csv_safe(event.get(column))
+            for column in columns
+        ])
+
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition":
+                f'attachment; filename="review-history-{history["review_id"]}.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
