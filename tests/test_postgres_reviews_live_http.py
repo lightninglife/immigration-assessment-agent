@@ -308,4 +308,7 @@ def test_live_http_review_transition():
 
         cached_adapter = workspace.adapter
         if hasattr(cached_adapter, "cache_clear"):
+            cached = cached_adapter.cache_info()
+            if cached.currsize:
+                cached_adapter().pool.close()
             cached_adapter.cache_clear()
