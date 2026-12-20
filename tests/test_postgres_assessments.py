@@ -126,6 +126,14 @@ def fake_adapter(monkeypatch):
 def add_case(fake, tenant, profile, fsw, owner="admin-a"):
     from datetime import datetime, timezone
 
+    # Legacy tests used empty profiles before consent enforcement.
+    # Give those fixtures valid fictional applicant consent.
+    if profile == {}:
+        profile = {
+            "applicant_id": "fictional-postgres-test-applicant",
+            "consent_to_process": True,
+        }
+
     now = datetime.now(timezone.utc)
 
     fake.conn.cases[(tenant, CASE_ID)] = (
