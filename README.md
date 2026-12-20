@@ -1007,3 +1007,15 @@ Validation:
 This is local-prototype lifecycle functionality, not a
 production privacy-compliance certification. Use fictional
 applicant records only.
+
+## Sprint 21E — Read-only retention reporting
+
+Offline SQLite report for fictional applicant cases.
+
+Usage: `python -m app.operations retention-report --days 365`
+
+Uses UTC-normalized `updated_at` timestamps and includes cases exactly at the cutoff. Invalid thresholds and timestamps are rejected.
+
+Security limitations: read-only; database-wide across tenants; authorized offline operators only. Case IDs and timestamps are sensitive metadata. No applicant profiles are returned. No deletion, retention enforcement, backup cleanup, or PostgreSQL support. Prototype only; fictional data only.
+
+Nine Sprint 21E regression tests cover reporting, timestamps, read-only behavior, CLI output, and error handling.
