@@ -126,6 +126,27 @@ def require_consent(profile):
     if not profile.consent_to_process:
         raise HTTPException(422, 'Explicit consent_to_process=true required to save a case.')
 
+def require_active_case_consent(case):
+    """Block applicant-processing mutations after consent withdrawal.
+
+    Call only after get_case_row() has enforced tenant and case access.
+    Administrative revocation, audit, retention, and deletion remain
+    separate from this processing guard.
+    """
+    if case['consent_withdrawn_at'] is not None:
+        raise HTTPException(
+            409,
+            'Consent withdrawn: applicant processing is disabled',
+        )
+
+    profile = ApplicantProfile.model_validate_json(case['profile_json'])
+    if not profile.consent_to_process:
+        raise HTTPException(
+            409,
+            'Active applicant consent is required for processing',
+        )
+
+
 def event(conn, case_id, kind, details):
     conn.execute('INSERT INTO events(case_id,occurred_at,event_type,details_json) VALUES(?,?,?,?)',
                  (case_id, now(), kind, json.dumps(details, sort_keys=True)))
@@ -465,7 +486,8 @@ def create_assessment_review(
     require_role(identity, 'admin', 'reviewer')
 
     with connection() as conn:
-        get_case_row(conn, case_id, identity)
+        case = get_case_row(conn, case_id, identity)
+        require_active_case_consent(case)
 
         assessment = conn.execute(
             'SELECT id FROM assessments WHERE id=? AND case_id=?',
@@ -553,7 +575,8 @@ def transition_assessment_review(
     require_role(identity, 'admin', 'reviewer')
 
     with connection() as conn:
-        get_case_row(conn, case_id, identity)
+        case = get_case_row(conn, case_id, identity)
+        require_active_case_consent(case)
 
         # Acquire the SQLite write lock before reading the review version.
         # This prevents concurrent transitions from accepting the same version.
@@ -669,7 +692,8 @@ def assessment_history(case_id: str, identity=Depends(require_identity)):
 def add_evidence(case_id: str, body: EvidenceInput, identity=Depends(require_identity)):
     require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
-        get_case_row(conn, case_id, identity)
+        case = get_case_row(conn, case_id, identity)
+        require_active_case_consent(case)
         if identity['role'] != 'admin' and conn.execute('SELECT owner_id FROM cases WHERE id=?',(case_id,)).fetchone()['owner_id'] != identity['id']:
             raise HTTPException(403, 'Only case owner can modify')
         evidence_id, timestamp = str(uuid4()), now()
@@ -687,7 +711,8 @@ def list_evidence(case_id: str, identity=Depends(require_identity)):
 def update_evidence(case_id: str, evidence_id: str, body: EvidenceUpdate, identity=Depends(require_identity)):
     require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
-        get_case_row(conn, case_id, identity)
+        case = get_case_row(conn, case_id, identity)
+        require_active_case_consent(case)
         if identity['role'] != 'admin' and conn.execute('SELECT owner_id FROM cases WHERE id=?',(case_id,)).fetchone()['owner_id'] != identity['id']:
             raise HTTPException(403, 'Only case owner can modify')
         old = conn.execute('SELECT * FROM evidence WHERE id=? AND case_id=?', (evidence_id, case_id)).fetchone()
@@ -725,7 +750,8 @@ def document_view(row):
 def create_document(case_id: str, body: DocumentInput, identity=Depends(require_identity)):
     require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
-        get_case_row(conn, case_id, identity)
+        case = get_case_row(conn, case_id, identity)
+        require_active_case_consent(case)
         if identity['role'] != 'admin' and conn.execute('SELECT owner_id FROM cases WHERE id=?',(case_id,)).fetchone()['owner_id'] != identity['id']:
             raise HTTPException(403, 'Only case owner can modify')
         doc_id, timestamp = str(uuid4()), now()
@@ -747,7 +773,8 @@ def list_documents(case_id: str, identity=Depends(require_identity)):
 def review_document(case_id: str, document_id: str, body: DocumentUpdate, identity=Depends(require_identity)):
     require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
-        get_case_row(conn, case_id, identity)
+        case = get_case_row(conn, case_id, identity)
+        require_active_case_consent(case)
         if identity['role'] != 'admin' and conn.execute('SELECT owner_id FROM cases WHERE id=?',(case_id,)).fetchone()['owner_id'] != identity['id']:
             raise HTTPException(403, 'Only case owner can modify')
         old = conn.execute('SELECT * FROM documents WHERE id=? AND case_id=?',
@@ -904,7 +931,8 @@ class CaseAssignment(BaseModel):
 def assign_case(case_id: str, body: CaseAssignment, identity=Depends(require_identity)):
     require_role(identity, 'admin')
     with connection() as conn:
-        get_case_row(conn, case_id, identity)
+        case = get_case_row(conn, case_id, identity)
+        require_active_case_consent(case)
         user = conn.execute('SELECT id FROM users WHERE id=? AND tenant_id=? AND active=1', (body.owner_id,identity.get('tenant_id', __import__('app.security',fromlist=['DEFAULT_TENANT']).DEFAULT_TENANT))).fetchone()
         if user is None:
             raise HTTPException(404, 'User not found')
@@ -920,7 +948,8 @@ class CaseGrant(BaseModel):
 def grant_case_access(case_id: str, body: CaseGrant, identity=Depends(require_identity)):
     require_role(identity, 'admin')
     with connection() as conn:
-        get_case_row(conn, case_id, identity)
+        case = get_case_row(conn, case_id, identity)
+        require_active_case_consent(case)
         user=conn.execute('SELECT id FROM users WHERE id=? AND tenant_id=? AND active=1',(body.user_id,identity.get('tenant_id', __import__('app.security',fromlist=['DEFAULT_TENANT']).DEFAULT_TENANT))).fetchone()
         if not user:
             raise HTTPException(404, 'Active user not found')
