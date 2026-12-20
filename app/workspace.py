@@ -172,6 +172,10 @@ def retention_preview(
             'retention_utc_timestamp', 1, utc_timestamp
         )
 
+        # Pin validation, counting, and pagination to one SQLite
+        # read snapshot without acquiring a reserved writer lock.
+        conn.execute('BEGIN DEFERRED')
+
         try:
             # Validate all tenant timestamps without fetching each row
             # into Python. SQLite invokes the validation function.

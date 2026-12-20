@@ -1129,3 +1129,36 @@ Scalability limitations:
 
 No retention records are deleted or modified by this endpoint.
 The feature remains intended for fictional test data only.
+
+### Sprint 21I — Consistent SQLite retention-preview snapshots
+
+The administrator-only, tenant-scoped SQLite retention-preview endpoint
+now explicitly starts a `BEGIN DEFERRED` transaction before validating
+timestamps, counting candidates, and retrieving the requested page.
+
+This ensures that all three queries observe a consistent SQLite read
+snapshot, even when another connection updates cases during the request.
+
+Safeguards and verification:
+
+- The endpoint remains read-only; no cases are deleted or modified.
+- Existing tenant isolation, role checks, UTC timestamp validation,
+  ordering, and pagination behavior remain unchanged.
+- A deferred transaction avoids acquiring a reserved writer lock.
+- A deterministic concurrency test verifies that a writer can commit
+  while the reader retains its original snapshot under SQLite WAL mode.
+- Invalid timestamps continue returning HTTP 500 without exposing
+  applicant information, and the connection manager rolls back on errors.
+- The shared database connection manager and production journal-mode
+  configuration are unchanged.
+
+Limitations:
+
+- SQLite rollback-journal deployments may delay concurrent writers
+  while a read transaction remains active.
+- Tenant-wide timestamp validation and counting still require scanning
+  relevant rows; UTC normalization and ordering are not fully indexed.
+- This endpoint is a retention preview, not an automated deletion or
+  retention-enforcement mechanism.
+- The application remains a prototype and is not approved for
+  production processing of real applicant information.
