@@ -1382,3 +1382,50 @@ audit events.
 
 Full regression: 335 passed, 5 skipped, with one existing dependency
 deprecation warning.
+
+### Sprint 22E — Evidence and document readiness summary
+
+Sprint 22E introduces a read-only document-readiness summary for the
+fictional-data professional pilot.
+
+**Endpoints**
+
+- SQLite: `GET /v1/workspace/cases/{case_id}/document-readiness`
+- PostgreSQL pilot: `GET /v1/postgres-pilot/cases/{case_id}/document-readiness`
+
+Both endpoints reuse `app/document_readiness.py` to return:
+
+- `total_documents`: number of registered document records.
+- `status_counts`: counts for `missing`, `requested`, `submitted`,
+  `verified`, and `rejected`.
+- `verified_documents`: number of registered verified documents.
+- `outstanding_documents`: registered documents not marked verified.
+- `readiness_status`: `not_assessed`, `action_required`, or
+  `all_registered_verified`.
+- `notice`: a warning against interpreting document status as
+  immigration eligibility or professional approval.
+
+**Security and limitations**
+
+- Authentication and existing case-access restrictions remain enforced.
+- PostgreSQL queries execute inside tenant-scoped transactions with RLS.
+- Cross-tenant and unauthorized case access must not disclose summaries.
+- The endpoints do not upload, store, or inspect document file contents.
+- Document records are not automatically mapped to immigration criteria.
+- `all_registered_verified` means only that every currently registered
+  document is marked verified. It does not establish that all required
+  documents have been collected, that immigration eligibility is met,
+  or that a professional has approved an assessment.
+- The summary does not require an assessment snapshot and does not
+  modify document records.
+
+**Validation**
+
+- Three SQLite readiness integration tests.
+- Three new PostgreSQL fake-adapter readiness tests.
+- Existing authorization regression coverage extended.
+- Full regression: 341 passed, 5 skipped, one pre-existing
+  Starlette/httpx deprecation warning.
+
+This feature remains restricted to fictional applicant data and is not
+production-ready.
