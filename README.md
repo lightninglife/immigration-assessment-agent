@@ -1595,3 +1595,30 @@ fictional-data professional pilot using existing SQLite workspace APIs.
 - Security, privacy, retention, operational readiness, and
   professional oversight require further validation before
   production use with real applicant information.
+
+### Sprint 22I — Consent enforcement across professional workflows
+
+Sprint 22I extends active applicant-consent checks to eight additional
+SQLite workspace mutations:
+
+- Create and transition professional assessment reviews.
+- Add and update evidence metadata.
+- Register and review document metadata.
+- Reassign case ownership and grant new case access.
+
+After consent withdrawal, these operations return HTTP 409 with a
+consent-related explanation. The checks run after case-access validation,
+so unauthorized tenants do not receive information about consent status.
+
+Authorized historical reads remain available. Administrators can still
+revoke existing access, and the consent guard does not intentionally
+restrict audit inspection, retention, or deletion workflows.
+
+Regression coverage includes a fictional end-to-end withdrawal scenario
+and cross-tenant isolation checks. The full test suite completed with
+366 passed, 5 skipped, and 2 dependency warnings.
+
+Limitations: this is prototype validation using fictional applicant data.
+The new enforcement tests exercise the SQLite workspace API. Live
+PostgreSQL pilot validation, concurrency testing, and a comprehensive
+privacy/security review remain necessary before production deployment.
