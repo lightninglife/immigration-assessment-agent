@@ -1751,3 +1751,49 @@ with 8 non-blocking deprecation warnings.
 security certification. The concurrency test covers document creation
 competing with consent withdrawal, not every possible transaction
 interleaving. Withdrawal does not automatically delete applicant records.
+
+### Sprint 22N — Live PostgreSQL security boundary validation
+
+Sprint 22N adds automated security regression tests against the running
+PostgreSQL 16 laboratory using the restricted application login and fictional
+tenant data.
+
+**Security checks**
+
+- Tenant isolation: a tenant can read its own case but cannot read or update
+  another tenant's case. A new transaction without tenant context cannot
+  access either case.
+- Consent audit integrity: the application login has SELECT permission but
+  lacks direct INSERT, UPDATE, and DELETE privileges on consent withdrawal
+  audit records.
+- Row-level security: the restricted login has neither superuser nor
+  BYPASSRLS privileges. Attempting to query protected cases with
+  `row_security = off` fails with PostgreSQL SQLSTATE 42501.
+- Schema protection: the application login does not own the protected cases
+  or consent audit tables, is not a member of their owner role, and lacks
+  CREATE permission on the tenant_app schema.
+- Consent safeguards: the withdrawal guard and audit triggers are enabled.
+
+**Automated tests**
+
+Added `tests/test_sprint22n_postgres_security_live.py` containing four
+live PostgreSQL security regression tests.
+
+Run the security tests:
+
+    python -m pytest tests/test_sprint22n_postgres_security_live.py -v --tb=short
+
+Run the complete regression suite:
+
+    python -m pytest -q --tb=short
+
+**Verified December 20, 2026:** 395 passed, 0 failed, 0 skipped,
+with 8 non-blocking dependency deprecation warnings.
+
+**Limitations:** These checks validate selected PostgreSQL security
+boundaries in a local laboratory, not production security certification.
+The application login can set the session's tenant context, so PostgreSQL
+RLS alone does not authenticate tenant identity. The application must
+derive tenant context from trusted authentication and authorization.
+The tests do not exhaustively cover SQL injection, compromised application
+credentials, all database permissions, or every possible attack path.
