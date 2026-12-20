@@ -868,14 +868,14 @@ Fictional test data only.
 
 ## Current development status
 
-- Completed and merged: Sprints 1–19 and Sprints 20A–20T.
-- Latest merged sprint: **20T — Final security and regression hardening**.
-- Latest merged pull request: **#35**.
-- Main branch baseline: `eb4b639`.
-- Current development: **Sprint 21A — Authentication transaction hardening**, validated and pending pull request.
-- Standard regression: **260 passed, 5 skipped, 1 warning**.
-- Latest full live PostgreSQL suite: **5 passed, 5 warnings** (Sprint 20T baseline; not rerun in Sprint 21A).
-- Next planned milestone: **Sprint 21B — Professional workflow readiness**.
+- Completed and merged: Sprints 1–19, Sprints 20A–20T, and Sprints 21A–21B.
+- Latest merged sprint: **21B — Assessment freshness tracking**.
+- Latest merged pull request: **#37**.
+- Main branch baseline: `dcc216f`.
+- Current development: **Sprint 21C — Assessment reliability and rollback safeguards**.
+- Standard regression: **265 passed, 5 skipped, 1 warning**.
+- Latest full live PostgreSQL suite: **5 passed, 5 warnings** (Sprint 20T baseline; not rerun in Sprint 21C).
+- Next planned milestone: **Sprint 21D — Privacy and data lifecycle**.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until appropriate security, privacy, compliance, and professional oversight requirements are satisfied.
@@ -914,3 +914,41 @@ controls. The PostgreSQL backend remains an opt-in pilot.
 
 Validation: 262 passed, 5 skipped, 1 existing deprecation
 warning in the full pytest suite.
+
+
+## Sprint 21C — Assessment reliability and rollback safeguards
+
+Added three failure-injection regression tests to verify that
+unsuccessful assessment operations do not leave misleading
+success records or partially persisted assessment snapshots.
+
+Coverage:
+
+- **SQLite audit failure:** Simulated an exception while recording
+  `assessment_created`, after inserting the assessment snapshot.
+  Verified that the snapshot was rolled back and no false success
+  audit event remained.
+- **PostgreSQL post-insert failure:** Simulated an exception after
+  the assessment INSERT but before transaction completion.
+  Verified that the fake transaction adapter rolled back the
+  inserted snapshot and cleared its tenant context.
+- **Assessment-engine failure:** Simulated an exception during
+  assessment execution. Verified that no snapshot or false
+  success audit event was created.
+
+Validation:
+
+- Sprint 21C targeted tests: **3 passed, 1 warning**.
+- Full regression suite: **265 passed, 5 skipped, 1 warning**.
+- No production-code changes or new dependencies required.
+
+The PostgreSQL rollback test uses a simulated transaction adapter,
+not a live PostgreSQL database. It does not independently prove
+database-level rollback behavior in a deployed environment.
+
+The warning is an existing Starlette/httpx deprecation.
+All tests use fictional applicant data.
+
+These safeguards establish regression coverage for the tested
+failure scenarios, not comprehensive assessment correctness or
+production readiness.
