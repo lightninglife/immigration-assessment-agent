@@ -1266,3 +1266,72 @@ Readiness decision: suitable for continued local development and
 fictional-data pilot preparation only. Do not process real applicant
 information until the outstanding security, privacy, operational, and
 professional requirements have been assessed and addressed.
+
+### Sprint 22A — Professional pilot requirements
+
+Sprint 22A establishes the requirements for a future professional pilot
+serving licensed Canadian immigration professionals.
+
+- Added `docs/professional-pilot-requirements.md`.
+- Defined eight pilot requirement areas (P1–P8).
+- Identified applicant intake, assessment review, evidence management,
+  privacy, security, and operational readiness requirements.
+- Established that incomplete applicant profiles must not be represented
+  as fully assessed.
+- Confirmed that professional review remains necessary before relying
+  on immigration assessment results.
+
+This sprint documents requirements; it does not establish production
+readiness or authorize processing real applicant information.
+
+### Sprint 22B — Professional onboarding audit improvements
+
+Sprint 22B improves auditing for authenticated user onboarding.
+
+- User creation records a `user_created` security event.
+- The event identifies the administrator who created the user.
+- Audit records remain tenant-isolated.
+- User passwords are excluded from audit-event details.
+- If audit persistence fails, user creation rolls back.
+- Added three onboarding security regression tests.
+
+These changes improve accountability but do not constitute a complete
+professional onboarding or compliance solution.
+
+### Sprint 22C — Saved-case applicant intake workflow
+
+Sprint 22C introduces an authenticated, read-only intake-status endpoint
+for saved fictional applicant cases.
+
+Endpoint:
+
+`GET /v1/workspace/cases/{case_id}/intake`
+
+Behavior:
+
+- Loads the latest saved applicant profile.
+- Reuses the existing adaptive intake questionnaire.
+- Returns missing-information questions, completion state, and warnings.
+- Enforces authentication, tenant isolation, case ownership, and
+  explicit access grants.
+- Revoking a case grant immediately removes intake access.
+- Does not modify applicant cases or create assessment snapshots.
+- Recalculates intake questions after saved profile updates.
+
+Verification:
+
+- Six new SQLite integration tests passed.
+- Existing intake and profile tests passed (15 tests).
+- Full regression suite passed with `IMMIGRATION_PG_PILOT_ENABLED=1`: 329 passed, 5 skipped, 1 pre-existing dependency warning.
+
+Limitations:
+
+- `ready_for_review` indicates intake completeness, not immigration
+  eligibility, legal approval, or professional assessment.
+- Saved-case intake currently uses the SQLite workspace.
+- PostgreSQL pilot parity and end-to-end professional acceptance
+  testing remain outstanding.
+- No production deployment or real applicant processing is authorized.
+
+Readiness decision: continued local development and fictional-data
+pilot preparation only.
