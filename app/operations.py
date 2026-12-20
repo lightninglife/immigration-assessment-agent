@@ -1,5 +1,6 @@
 """Offline SQLite backup, restore, and schema inspection for local development."""
 import argparse
+import json
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -20,6 +21,65 @@ def schema_status(db=None):
         return {'exists': True, 'path': str(db), 'version': c.execute('PRAGMA user_version').fetchone()[0],
                 'integrity': c.execute('PRAGMA integrity_check').fetchone()[0]}
 
+
+
+def retention_report(days, db=None, as_of=None):
+    """Identify inactive SQLite cases without modifying the database.
+
+    This is a reporting tool, not a deletion or retention-enforcement
+    mechanism. Case identifiers and timestamps only.
+    """
+    if isinstance(days, bool) or not isinstance(days, int) or days < 1:
+        raise ValueError('Retention threshold must be a positive integer')
+
+    as_of = as_of if as_of is not None else datetime.now(timezone.utc)
+    if as_of.tzinfo is None or as_of.utcoffset() is None:
+        raise ValueError('as_of must be timezone-aware')
+
+    from datetime import timedelta
+
+    cutoff = as_of.astimezone(timezone.utc) - timedelta(days=days)
+    path = Path(db) if db is not None else database_path()
+
+    if not path.is_file():
+        raise ValueError('Database does not exist')
+
+    candidates = []
+
+    with sqlite3.connect(
+        f'file:{path.resolve()}?mode=ro',
+        uri=True,
+    ) as conn:
+        for case_id, updated_at in conn.execute(
+            'SELECT id, updated_at FROM cases'
+        ):
+            try:
+                timestamp = datetime.fromisoformat(updated_at)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f'Invalid timestamp for case {case_id}'
+                ) from exc
+
+            if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+                raise ValueError('Case timestamp must be timezone-aware')
+
+            timestamp = timestamp.astimezone(timezone.utc)
+
+            if timestamp <= cutoff:
+                candidates.append({
+                    'case_id': case_id,
+                    'updated_at': timestamp.isoformat(),
+                })
+
+    candidates.sort(key=lambda item: (item['updated_at'], item['case_id']))
+
+    return {
+        'threshold_days': days,
+        'as_of': as_of.astimezone(timezone.utc).isoformat(),
+        'cutoff': cutoff.isoformat(),
+        'candidate_count': len(candidates),
+        'candidates': candidates,
+    }
 
 def backup(destination, source=None):
     source = Path(source) if source is not None else database_path()
@@ -92,11 +152,18 @@ def cli():
     p = argparse.ArgumentParser(description='Local SQLite operations; stop the API before restore')
     sub = p.add_subparsers(dest='command', required=True)
     sub.add_parser('status')
+    retention = sub.add_parser(
+        'retention-report',
+        help='Read-only report of inactive SQLite cases',
+    )
+    retention.add_argument('--days', type=int, required=True)
     b = sub.add_parser('backup'); b.add_argument('destination')
     r = sub.add_parser('restore'); r.add_argument('source'); r.add_argument('--confirm', action='store_true')
     args = p.parse_args()
     if args.command == 'status':
         print(schema_status())
+    elif args.command == 'retention-report':
+        print(json.dumps(retention_report(days=args.days), indent=2))
     elif args.command == 'backup':
         print('Backup verified:', backup(args.destination))
     else:
