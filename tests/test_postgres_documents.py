@@ -100,6 +100,9 @@ class DocumentConnection:
                 and str(row[1]) == case_id
             ]
 
+            if "SELECT status FROM tenant_app.documents" in sql:
+                return FakeResult(rows=[(row[4],) for row in rows])
+
             return FakeResult(rows=rows)
 
         raise AssertionError(f"Unexpected SQL: {sql}")
@@ -242,3 +245,59 @@ def test_invalid_document_id_returns_404(document_adapter):
 
     assert error.value.status_code == 404
     assert document_adapter.conn.documents == {}
+
+
+def test_readiness_empty_registry(document_adapter):
+    result = workspace.postgres_document_readiness(
+        CASE_ID, identity=ADMIN_A
+    )
+
+    assert result['case_id'] == CASE_ID
+    assert result['total_documents'] == 0
+    assert result['outstanding_documents'] == 0
+    assert result['readiness_status'] == 'not_assessed'
+
+
+def test_readiness_mixed_statuses(document_adapter):
+    for status in ('missing', 'requested', 'submitted', 'verified', 'rejected'):
+        workspace.create_postgres_document(
+            CASE_ID,
+            DocumentInput(
+                document_type='fictional_test',
+                title=f'Fictional {status}',
+                status=status,
+            ),
+            identity=ADMIN_A,
+        )
+
+    result = workspace.postgres_document_readiness(
+        CASE_ID, identity=ADMIN_A
+    )
+
+    assert result['total_documents'] == 5
+    assert result['verified_documents'] == 1
+    assert result['outstanding_documents'] == 4
+    assert result['readiness_status'] == 'action_required'
+    assert all(
+        result['status_counts'][status] == 1
+        for status in ('missing', 'requested', 'submitted', 'verified', 'rejected')
+    )
+
+
+def test_readiness_cross_tenant_denied(document_adapter):
+    workspace.create_postgres_document(
+        CASE_ID,
+        DocumentInput(
+            document_type='passport',
+            title='Fictional Passport',
+            status='verified',
+        ),
+        identity=ADMIN_A,
+    )
+
+    with pytest.raises(HTTPException) as error:
+        workspace.postgres_document_readiness(
+            CASE_ID, identity=ADMIN_B
+        )
+
+    assert error.value.status_code == 404

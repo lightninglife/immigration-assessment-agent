@@ -305,6 +305,29 @@ def create_postgres_document(
     return _document_view(row)
 
 
+
+@router.get('/cases/{case_id}/document-readiness')
+def postgres_document_readiness(
+    case_id: str,
+    identity=Depends(require_identity),
+):
+    from .document_readiness import summarize_document_readiness
+
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        case = _visible_case(conn, case_id, identity)
+        rows = conn.execute(
+            'SELECT status FROM tenant_app.documents WHERE case_id = %s',
+            (case[0],),
+        ).fetchall()
+
+    return {
+        'case_id': str(case[0]),
+        **summarize_document_readiness(
+            [{'status': row[0]} for row in rows]
+        ),
+    }
+
+
 @router.get('/cases/{case_id}/documents')
 def list_postgres_documents(
     case_id: str,

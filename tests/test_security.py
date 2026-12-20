@@ -50,6 +50,7 @@ def test_reviewer_isolation_and_admin_access():
     assert client.get('/v1/workspace/cases/'+cid,headers=x).status_code==200
     assert client.get('/v1/workspace/cases/'+cid,headers=y).status_code==404
     assert client.get('/v1/workspace/cases/'+cid+'/documents',headers=y).status_code==404
+    assert client.get('/v1/workspace/cases/'+cid+'/document-readiness',headers=y).status_code==404
     assert client.get('/v1/workspace/cases/'+cid+'/document-checklist',headers=y).status_code==404
     assert client.get('/v1/workspace/cases/'+cid+'/reports/latest.pdf',headers=y).status_code==404
     assert len(client.get('/v1/workspace/cases',headers=y).json()['items'])==0

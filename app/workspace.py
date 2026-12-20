@@ -688,6 +688,26 @@ def latest_assessment(conn,case_id):
         raise HTTPException(409,'Create an assessment before generating checklist or report')
     return row, json.loads(row['assessment_json'])
 
+
+@router.get('/cases/{case_id}/document-readiness')
+def document_readiness(case_id: str, identity=Depends(require_identity)):
+    from .document_readiness import summarize_document_readiness
+
+    with connection() as conn:
+        get_case_row(conn, case_id, identity)
+        documents = [
+            dict(row) for row in conn.execute(
+                'SELECT status FROM documents WHERE case_id=?',
+                (case_id,),
+            )
+        ]
+
+    return {
+        'case_id': case_id,
+        **summarize_document_readiness(documents),
+    }
+
+
 @router.get('/cases/{case_id}/document-checklist')
 def document_checklist(case_id: str, identity=Depends(require_identity)):
     with connection() as conn:
