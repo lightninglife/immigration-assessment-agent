@@ -4,7 +4,7 @@ import json
 import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -144,6 +144,56 @@ def list_cases(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0
     with connection() as conn:
         rows = conn.execute("SELECT id, applicant_id, version, created_at, updated_at FROM cases WHERE tenant_id=? AND (? = 'admin' OR owner_id=? OR EXISTS (SELECT 1 FROM case_grants g WHERE g.case_id=cases.id AND g.user_id=?)) ORDER BY created_at DESC, id LIMIT ? OFFSET ?", (identity.get('tenant_id', __import__('app.security',fromlist=['DEFAULT_TENANT']).DEFAULT_TENANT),identity['role'],identity['id'],identity['id'],limit,offset)).fetchall()
         return {'items':[dict(r) for r in rows], 'limit':limit, 'offset':offset}
+
+
+@router.get('/retention-preview')
+def retention_preview(
+    days: int = Query(..., ge=1, le=36500),
+    identity=Depends(require_identity),
+):
+    """Preview inactive cases belonging to the authenticated tenant."""
+    require_role(identity, 'admin')
+
+    as_of = datetime.now(timezone.utc)
+    cutoff = as_of - timedelta(days=days)
+    candidates = []
+
+    with connection() as conn:
+        rows = conn.execute(
+            'SELECT id, updated_at FROM cases WHERE tenant_id=?',
+            (identity['tenant_id'],),
+        )
+
+        for row in rows:
+            try:
+                timestamp = datetime.fromisoformat(row['updated_at'])
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    500, 'Invalid case timestamp'
+                ) from exc
+
+            if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+                raise HTTPException(500, 'Invalid case timestamp')
+
+            timestamp = timestamp.astimezone(timezone.utc)
+
+            if timestamp <= cutoff:
+                candidates.append({
+                    'case_id': row['id'],
+                    'updated_at': timestamp.isoformat(),
+                })
+
+    candidates.sort(
+        key=lambda item: (item['updated_at'], item['case_id'])
+    )
+
+    return {
+        'threshold_days': days,
+        'as_of': as_of.isoformat(),
+        'cutoff': cutoff.isoformat(),
+        'candidate_count': len(candidates),
+        'candidates': candidates,
+    }
 
 
 @router.delete('/cases/{case_id}')

@@ -1019,3 +1019,40 @@ Uses UTC-normalized `updated_at` timestamps and includes cases exactly at the cu
 Security limitations: read-only; database-wide across tenants; authorized offline operators only. Case IDs and timestamps are sensitive metadata. No applicant profiles are returned. No deletion, retention enforcement, backup cleanup, or PostgreSQL support. Prototype only; fictional data only.
 
 Nine Sprint 21E regression tests cover reporting, timestamps, read-only behavior, CLI output, and error handling.
+
+
+### Sprint 21F — Tenant-aware retention preview
+
+The authenticated SQLite workspace provides an administrator-only,
+read-only retention preview:
+
+`GET /v1/workspace/retention-preview?days=365`
+
+- Requires a valid bearer token and the `admin` role.
+- Filters cases by the authenticated administrator's `tenant_id`
+  directly in the SQLite query.
+- Identifies candidates whose `updated_at` timestamp is at least
+  the configured number of days old.
+- Accepts integer thresholds from 1 through 36500 days.
+- Normalizes timezone-aware timestamps to UTC.
+- Returns `threshold_days`, `as_of`, `cutoff`, `candidate_count`,
+  and `candidates` containing only `case_id` and `updated_at`.
+- Rejects malformed or timezone-naive case timestamps.
+- Does not return applicant profiles, assessments, or evidence.
+- Does not modify cases, delete records, or enforce retention.
+
+This endpoint is a review aid for authorized tenant administrators,
+not an automated retention or deletion policy. Case identifiers and
+timestamps remain sensitive metadata. The preview is calculated at
+request time and can become outdated if cases change afterward.
+
+The earlier offline `python -m app.operations retention-report`
+command remains a separate, database-wide operator tool.
+
+**Limitations:** SQLite prototype only; no PostgreSQL retention
+preview, automatic deletion, backup cleanup, approval workflow,
+or production-grade privacy/compliance guarantee. Use fictional
+applicant data only.
+
+Sprint 21F regression tests are in
+`tests/test_sprint21f_retention_preview.py`.
