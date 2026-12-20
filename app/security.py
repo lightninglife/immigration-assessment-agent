@@ -50,7 +50,7 @@ def connect():
 def password_hash(password, salt):
     return hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), 600_000).hex()
 
-def create_user(username, password, role='reviewer', *, bootstrap=False, tenant_id=DEFAULT_TENANT):
+def create_user(username, password, role='reviewer', *, bootstrap=False, tenant_id=DEFAULT_TENANT, actor_id=None):
     if role not in ROLES or len(password) < 14 or len(password) > 1024 or not username or len(username) > 80:
         raise ValueError('Valid username, role and password of at least 14 characters required')
     from uuid import uuid4
@@ -62,6 +62,8 @@ def create_user(username, password, role='reviewer', *, bootstrap=False, tenant_
         salt = secrets.token_hex(16)
         uid = str(uuid4())
         c.execute('INSERT INTO users(id,username,salt,password_hash,role,tenant_id) VALUES(?,?,?,?,?,?)', (uid, username, salt, password_hash(password, salt), role, tenant_id))
+        if actor_id is not None:
+            security_event(c, 'user_created', actor_id, uid, role)
         c.commit()
         return uid
 

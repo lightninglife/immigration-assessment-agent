@@ -868,12 +868,12 @@ Fictional test data only.
 
 ## Current development status
 
-- Completed and merged: Sprints 1–19, 20A–20T, and 21A–21K.
-- Latest merged sprint: **21K — Retention security and readiness review**.
-- Latest merged pull request: **#46**.
-- Main branch baseline before Sprint 22A: `817e562`.
-- Current development: **Sprint 22A — Professional pilot requirements**.
-- Latest full regression baseline: **320 passed, 5 skipped, 1 warning**.
+- Completed and merged: Sprints 1–19, 20A–20T, 21A–21K, and 22A.
+- Latest merged sprint: **22A — Professional pilot requirements**.
+- Latest merged pull request: **#47**.
+- Main branch baseline before Sprint 22B: `1579896`.
+- Current development: **Sprint 22B — Professional onboarding and workspace workflow**.
+- Latest full regression baseline: **323 passed, 5 skipped, 1 warning**.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used
@@ -886,6 +886,39 @@ Professional pilot requirements and acceptance criteria:
 Run standard tests with `python -m pytest -q`.
 Live PostgreSQL tests require explicitly enabled pilot configuration
 and restricted database credentials.
+
+## Sprint 22B — Professional onboarding audit safeguards
+
+Sprint 22B strengthens the existing authenticated, tenant-scoped
+professional onboarding workflow without introducing public
+self-registration or external identity services.
+
+Changes:
+
+- Administrator-created users now generate a `user_created` security
+  event with the authenticated administrator's ID as `actor_id`.
+- Events identify the newly created user and assigned role without
+  recording passwords.
+- User insertion and audit insertion share a SQLite transaction;
+  an audit failure rolls back user creation.
+- Offline tenant provisioning and initial administrator bootstrap
+  remain supported without falsely attributing actions to an
+  authenticated API administrator.
+
+New regression coverage in `tests/test_sprint22b_onboarding.py`:
+
+- Administrator attribution for successful account creation.
+- Tenant isolation of onboarding audit events.
+- Transaction rollback when audit logging fails.
+
+Validation: **323 passed, 5 skipped, 1 pre-existing
+Starlette/httpx deprecation warning**.
+
+This remains a local development prototype using fictional data.
+Professional verification, privacy and security review, and
+production operational safeguards are still required before
+handling real applicant information.
+
 
 ## Sprint 21B — Assessment freshness tracking
 
