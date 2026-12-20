@@ -1464,3 +1464,69 @@ Sprint 22F extends the professional pilot's privacy and consent controls across 
 - Existing documents, assessments, and audit records remain subject to separate retention and deletion policies.
 - This sprint does not establish a complete processing freeze across every document, evidence, or review operation.
 - The system remains a development prototype using fictional applicant data, not a production-ready immigration compliance platform.
+
+### Sprint 22G — Professional Assessment Output and Review Transparency
+
+Sprint 22G improves the existing preliminary assessment PDF for the
+fictional-data professional pilot. The report now explicitly discloses
+the professional review state associated with its saved assessment snapshot.
+
+**Endpoint**
+
+- SQLite: `GET /v1/workspace/cases/{case_id}/reports/latest.pdf`
+
+**Professional review transparency**
+
+- Reports without an associated review state:
+  `No professional review recorded.`
+- Reports with reviews display the latest recorded review status,
+  total review count, and a breakdown of recorded review statuses.
+- Completed reviews can display reviewer ID and review date.
+- When multiple reviews exist, the report explicitly warns that the
+  latest status does not represent unanimous professional approval.
+- Conflicting decisions remain visible through status counts, such as
+  `approved: 1; rejected: 1`.
+- Internal review status is explicitly distinguished from an IRCC
+  decision or immigration approval.
+
+**Assessment snapshot integrity**
+
+- Review records are retrieved for the specific assessment snapshot
+  included in the PDF.
+- Approval of an older assessment is not inherited by a subsequently
+  saved assessment.
+- Generating the PDF does not change the underlying assessment or
+  professional review decisions.
+
+**Security**
+
+- Existing authentication, tenant isolation, ownership, and case-grant
+  restrictions remain enforced.
+- Unauthorized or cross-tenant PDF requests are rejected.
+- The PDF continues to use a pseudonymous applicant identifier rather
+  than exporting the full applicant profile.
+- Existing PDF response safeguards remain in place, including
+  `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+
+**Validation**
+
+- Six Sprint 22G integration tests cover missing, approved, rejected,
+  and conflicting reviews; assessment snapshot isolation; and
+  cross-tenant and unauthenticated access restrictions.
+- Full regression with `IMMIGRATION_PG_PILOT_ENABLED=1`:
+  361 passed, 5 skipped, 2 dependency deprecation warnings.
+- PostgreSQL pilot tests use simulated adapters; this validation does
+  not establish successful operation against a live PostgreSQL server.
+
+**Limitations**
+
+- The PDF reflects recorded internal review states; it does not
+  establish immigration eligibility, legal advice, or IRCC approval.
+- Multiple professional review decisions are summarized, not
+  automatically reconciled into a binding final decision.
+- The PDF reporting enhancement applies to the SQLite workspace.
+  Equivalent PostgreSQL PDF reporting is not implemented by this sprint.
+- PDF text extraction tests currently use the installed deprecated
+  `PyPDF2` library; a future dependency update may be appropriate.
+- Fictional applicant data only. Production deployment requires
+  independent security, privacy, operational, and professional review.

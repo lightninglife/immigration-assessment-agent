@@ -820,6 +820,13 @@ def latest_report_pdf(case_id: str, identity=Depends(require_identity)):
         case=get_case_row(conn,case_id,identity)
         snapshot,assessment=latest_assessment(conn,case_id)
         docs=[dict(r) for r in conn.execute('SELECT * FROM documents WHERE case_id=?',(case_id,))]
+        reviews=[dict(r) for r in conn.execute(
+            '''SELECT id, status, reviewer_id, reviewed_at, updated_at
+               FROM assessment_reviews
+               WHERE assessment_id=?
+               ORDER BY updated_at DESC, id DESC''',
+            (snapshot['id'],)
+        ).fetchall()]
         # Only a pseudonymous applicant ID, never the complete applicant profile.
         applicant_id=case['applicant_id']
     buf=BytesIO()
@@ -850,6 +857,35 @@ def latest_report_pdf(case_id: str, identity=Depends(require_identity)):
         story.append(Paragraph('No document metadata registered.',body))
     for d in docs:
         story.append(Paragraph(escape(d['document_type']+' - '+d['title']+' ['+d['status']+']'),body))
+    story += [Spacer(1,14),Paragraph('Professional Review Status',styles['Heading2'])]
+    if not reviews:
+        story.append(Paragraph('No professional review recorded.',body))
+    else:
+        latest=reviews[0]
+        story.append(Paragraph('Latest recorded review status: '+
+                               escape(latest['status']),body))
+        story.append(Paragraph('Recorded review count: '+str(len(reviews)),body))
+        from collections import Counter
+        review_counts = Counter(review['status'] for review in reviews)
+        outcome_order = ('approved', 'rejected', 'in_review', 'draft')
+        outcome_summary = '; '.join(
+            status + ': ' + str(review_counts[status])
+            for status in outcome_order
+            if review_counts[status]
+        )
+        story.append(Paragraph('Review outcomes: '+escape(outcome_summary),body))
+        if len(reviews)>1:
+            story.append(Paragraph(
+                'Multiple review records exist. The latest status does not '
+                'represent unanimous professional approval.',body))
+        if latest['reviewer_id']:
+            story.append(Paragraph('Reviewer ID: '+
+                                   escape(latest['reviewer_id']),body))
+        if latest['reviewed_at']:
+            story.append(Paragraph('Review date: '+
+                                   escape(latest['reviewed_at']),body))
+    story.append(Paragraph(
+        'Internal professional review status only. Not an IRCC decision.',body))
     story += [Spacer(1,14),Paragraph('Audit and limitations',styles['Heading2']),
               Paragraph('Input SHA-256: '+escape(snapshot['input_sha256']),body),
               Paragraph('This report reflects a saved preliminary assessment snapshot. '
