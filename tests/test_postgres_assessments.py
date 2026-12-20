@@ -140,7 +140,15 @@ def add_case(fake, tenant, profile, fsw, owner="admin-a"):
 
 
 def test_assessment_history_starts_empty(fake_adapter):
-    add_case(fake_adapter, TENANT_A, {}, {})
+    add_case(
+        fake_adapter,
+        TENANT_A,
+        {
+            "applicant_id": "fictional-legacy-case",
+            "consent_to_process": True,
+        },
+        {},
+    )
 
     response = workspace.list_postgres_assessments(
         CASE_ID,
@@ -175,7 +183,15 @@ def test_invalid_case_id_returns_404(fake_adapter):
 
 
 def test_history_returns_stored_snapshot(fake_adapter):
-    add_case(fake_adapter, TENANT_A, {}, {})
+    add_case(
+        fake_adapter,
+        TENANT_A,
+        {
+            "applicant_id": "fictional-legacy-case",
+            "consent_to_process": True,
+        },
+        {},
+    )
 
     assessment_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 
@@ -362,3 +378,75 @@ def test_successful_assessment_creation(fake_adapter, monkeypatch):
     )
 
     assert fake_adapter.conn.tenant is None
+
+
+def test_sprint21b_postgres_assessment_freshness(fake_adapter):
+    import hashlib
+    import json
+
+    profile = {
+        "applicant_id": "fictional-pg-freshness",
+        "consent_to_process": True,
+    }
+    fsw = {}
+
+    add_case(fake_adapter, TENANT_A, profile, fsw)
+
+    current_hash = hashlib.sha256(
+        json.dumps(
+            {
+                "profile": workspace.ApplicantProfile.model_validate(
+                    profile
+                ).model_dump(mode="json"),
+                "fsw": workspace.FSWDetails.model_validate(
+                    fsw
+                ).model_dump(mode="json"),
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+
+    ids = [
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    ]
+
+    for assessment_id, fingerprint in zip(
+        ids, [current_hash, "different-fingerprint", None]
+    ):
+        snapshot = {
+            "created_at": "2026-12-19T00:00:00+00:00",
+            "case_version": 2,
+            "assessment": {"overall_status": "review_required"},
+        }
+        if fingerprint is not None:
+            snapshot["input_sha256"] = fingerprint
+
+        fake_adapter.conn.assessments[
+            (TENANT_A, assessment_id)
+        ] = (CASE_ID, snapshot)
+
+    response = workspace.list_postgres_assessments(
+        CASE_ID,
+        identity=ADMIN_A,
+    )
+
+    items = {item["id"]: item for item in response["items"]}
+
+    assert items[ids[0]]["freshness"] == "current"
+    assert items[ids[1]]["freshness"] == "stale"
+    assert items[ids[2]]["freshness"] == "unknown"
+
+    assert all(
+        item["current_case_version"] == 2
+        for item in items.values()
+    )
+
+    with pytest.raises(HTTPException) as error:
+        workspace.list_postgres_assessments(
+            CASE_ID,
+            identity=ADMIN_B,
+        )
+
+    assert error.value.status_code == 404

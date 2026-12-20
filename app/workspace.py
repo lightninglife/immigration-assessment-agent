@@ -192,9 +192,50 @@ def run_assessment(case_id: str, identity=Depends(require_identity)):
 @router.get('/cases/{case_id}/assessments')
 def assessment_history(case_id: str, identity=Depends(require_identity)):
     with connection() as conn:
-        get_case_row(conn, case_id, identity)
-        rows = conn.execute('SELECT id, created_at, ruleset, input_sha256, assessment_json FROM assessments WHERE case_id=? ORDER BY created_at DESC, rowid DESC', (case_id,)).fetchall()
-        return {'items':[{'id':r['id'], 'created_at':r['created_at'], 'ruleset':r['ruleset'], 'input_sha256':r['input_sha256'], 'assessment':json.loads(r['assessment_json'])} for r in rows]}
+        case = get_case_row(conn, case_id, identity)
+
+        profile = ApplicantProfile.model_validate_json(case['profile_json'])
+        fsw = FSWDetails.model_validate_json(case['fsw_json'])
+
+        current_fingerprint = hashlib.sha256(
+            json.dumps(
+                {
+                    'profile': profile.model_dump(mode='json'),
+                    'fsw': fsw.model_dump(mode='json'),
+                },
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+
+        rows = conn.execute(
+            'SELECT id, created_at, ruleset, input_sha256, assessment_json '
+            'FROM assessments WHERE case_id=? '
+            'ORDER BY created_at DESC, rowid DESC',
+            (case_id,),
+        ).fetchall()
+
+        items = []
+        for row in rows:
+            saved_fingerprint = row['input_sha256']
+
+            if not saved_fingerprint:
+                freshness = 'unknown'
+            elif saved_fingerprint == current_fingerprint:
+                freshness = 'current'
+            else:
+                freshness = 'stale'
+
+            items.append({
+                'id': row['id'],
+                'created_at': row['created_at'],
+                'ruleset': row['ruleset'],
+                'input_sha256': saved_fingerprint,
+                'assessment': json.loads(row['assessment_json']),
+                'freshness': freshness,
+                'current_case_version': case['version'],
+            })
+
+        return {'items': items}
 
 @router.post('/cases/{case_id}/evidence', status_code=201)
 def add_evidence(case_id: str, body: EvidenceInput, identity=Depends(require_identity)):
