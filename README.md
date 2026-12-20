@@ -1700,3 +1700,54 @@ completed with **384 passed, 5 skipped, 2 warnings**.
 application-level behavior but do not prove actual PostgreSQL row-lock
 contention, transaction isolation, or concurrent consent withdrawal safety.
 Live PostgreSQL integration testing remains future work.
+
+### Sprint 22M — Live PostgreSQL consent withdrawal and concurrency validation
+
+Sprint 22M verifies PostgreSQL consent withdrawal against a running
+PostgreSQL 16 laboratory database using fictional applicant data.
+
+**Database validation**
+
+- Applied migration `postgres/009_consent_withdrawal.sql` after taking
+  and verifying a pre-migration database backup.
+- Verified withdrawal metadata, audit triggers, and row-level security.
+- Confirmed that withdrawal records the actor and timestamp, increments
+  the case version, and creates one audit event.
+- Confirmed that repeated withdrawal returns HTTP 409 without modifying
+  the case or creating another audit event.
+
+**Concurrency validation**
+
+- Added `tests/test_sprint22m_postgres_consent_live.py`.
+- Verified that document creation waits for a PostgreSQL case-row lock.
+- Confirmed that document creation returns HTTP 409 after withdrawal
+  commits, with no document inserted.
+- Confirmed exactly one withdrawal audit event remains.
+- Tests use fictional tenants and clean up their database records.
+
+**Live integration-test requirements**
+
+A local PostgreSQL laboratory with migrations through 009, a restricted
+application login, and these environment variables:
+
+- `IMMIGRATION_PG_PILOT_ENABLED=1`
+- `IMMIGRATION_PG_LIVE_TESTS=1`
+- `IMMIGRATION_PG_PILOT_DATABASE_URL` with restricted login credentials.
+
+Never commit credentials or real applicant information.
+
+Run the live tests:
+
+    python -m pytest tests/test_sprint22m_postgres_consent_live.py -v --tb=short
+
+Run the full regression suite:
+
+    python -m pytest -q --tb=short
+
+**Verified December 20, 2026:** 391 passed, 0 failed, 0 skipped,
+with 8 non-blocking deprecation warnings.
+
+**Limitations:** Local laboratory validation only, not a production
+security certification. The concurrency test covers document creation
+competing with consent withdrawal, not every possible transaction
+interleaving. Withdrawal does not automatically delete applicant records.
