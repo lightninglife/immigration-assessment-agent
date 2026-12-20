@@ -13,7 +13,8 @@ from fastapi import APIRouter, HTTPException, Query, Depends
 from .security import require_identity, require_role, security_event
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ConfigDict
-from .models import ApplicantProfile
+from .models import ApplicantProfile, IntakeResponse
+from .intake import next_questions
 from .fsw import FSWDetails
 from .unified import UnifiedRequest, assess_all
 
@@ -300,6 +301,15 @@ def delete_case(
 def read_case(case_id: str, identity=Depends(require_identity)):
     with connection() as conn:
         return case_view(get_case_row(conn, case_id, identity))
+
+@router.get('/cases/{case_id}/intake', response_model=IntakeResponse)
+def case_intake_status(case_id: str, identity=Depends(require_identity)):
+    # Reuse case visibility checks, including tenant and grant restrictions.
+    with connection() as conn:
+        row = get_case_row(conn, case_id, identity)
+        profile = ApplicantProfile.model_validate_json(row['profile_json'])
+        return next_questions(profile)
+
 
 @router.put('/cases/{case_id}')
 def update_case(case_id: str, body: CaseUpdate, identity=Depends(require_identity)):
