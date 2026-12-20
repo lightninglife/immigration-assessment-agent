@@ -1162,3 +1162,29 @@ Limitations:
   retention-enforcement mechanism.
 - The application remains a prototype and is not approved for
   production processing of real applicant information.
+
+### Sprint 21J — Retention-preview access auditing
+
+The authenticated SQLite workspace now records a minimal security audit
+event after each successful administrator retention-preview calculation.
+
+- Endpoint: `GET /v1/workspace/retention-preview?days=365`.
+- Event type: `retention_preview_accessed`.
+- The event records the authenticated administrator ID and only the
+  requested `days`, `limit`, `offset`, and total `candidate_count`.
+- Audit details do not include applicant profiles, document contents,
+  applicant identifiers, or candidate case identifiers.
+- The existing tenant-scoped administrator security-event endpoint
+  exposes events only for actors belonging to the requesting tenant.
+- Unauthorized or invalid requests do not create successful-preview
+  audit events.
+- Audit writes occur in a separate transaction after the consistent
+  SQLite read snapshot completes.
+- If audit persistence fails, the request does not return a successful
+  retention preview.
+- Retention preview does not modify or delete applicant cases.
+- This feature does not introduce automatic deletion, retention
+  enforcement, background processing, or backup cleanup.
+
+This remains a local authenticated prototype using fictional test data,
+not a production-ready immigration case-management service.

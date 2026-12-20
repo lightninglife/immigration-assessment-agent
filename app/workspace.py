@@ -221,6 +221,24 @@ def retention_preview(
                 500, 'Invalid case timestamp'
             ) from exc
 
+    # Record access only after the consistent read snapshot finishes.
+    # Audit failure must prevent a successful preview response.
+    with connection() as audit_conn:
+        security_event(
+            audit_conn,
+            'retention_preview_accessed',
+            identity['id'],
+            details=json.dumps(
+                {
+                    'days': days,
+                    'limit': limit,
+                    'offset': offset,
+                    'candidate_count': total,
+                },
+                sort_keys=True,
+            ),
+        )
+
     return {
         'threshold_days': days,
         'as_of': as_of.isoformat(),
