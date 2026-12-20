@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from .security import require_identity, require_role
 from .review_models import CreateReviewRequest, ReviewTransitionRequest
-from .workspace import CaseInput, CaseUpdate, DocumentInput, DocumentUpdate, require_consent
+from .workspace import CaseInput, CaseUpdate, ConsentWithdrawalRequest, DocumentInput, DocumentUpdate, require_consent
 from .postgres_adapter import PostgresRLSAdapter, validated_tenant_id
 from .models import ApplicantProfile
 from .fsw import FSWDetails
@@ -74,7 +74,8 @@ def _visible_case(conn,case_id,identity, lock=False):
         case_id = str(UUID(case_id))
     except (ValueError,TypeError):
         raise HTTPException(404,'Case not found')
-    row = conn.execute('''SELECT id,version,created_at,updated_at,profile_json,fsw_json,owner_id
+    row = conn.execute('''SELECT id,version,created_at,updated_at,profile_json,fsw_json,owner_id,
+        consent_withdrawn_at
         FROM tenant_app.cases WHERE id=%s AND (%s='admin' OR owner_id=%s)'''+(' FOR UPDATE' if lock else ''),
         (case_id,identity['role'],identity['id'])).fetchone()
     if row is None:
@@ -96,12 +97,78 @@ def update_case(case_id: str,body: CaseUpdate,identity=Depends(require_identity)
             raise HTTPException(403,'Only case owner can modify')
         if old[1] != body.expected_version:
             raise HTTPException(409,'Stale version: refresh case before updating')
+        if old[7] is not None:
+            raise HTTPException(409,'Consent withdrawn: ordinary updates are disabled')
         row = conn.execute('''UPDATE tenant_app.cases SET applicant_id=%s,profile_json=%s::jsonb,
             fsw_json=%s::jsonb,version=version+1,updated_at=%s WHERE id=%s
             RETURNING id,version,created_at,updated_at,profile_json,fsw_json''',
             (body.profile.applicant_id,body.profile.model_dump_json(),body.fsw.model_dump_json(),
              datetime.now(timezone.utc),old[0])).fetchone()
     return _row_view(row)
+
+
+
+# Sprint 22F: explicit, versioned PostgreSQL consent withdrawal.
+
+@router.post('/cases/{case_id}/consent/withdraw')
+def withdraw_postgres_case_consent(
+    case_id: str,
+    body: ConsentWithdrawalRequest,
+    identity=Depends(require_identity),
+):
+    require_role(identity, 'admin', 'reviewer')
+
+    with adapter().tenant_transaction(_tenant(identity)) as conn:
+        case = _visible_case(conn, case_id, identity, lock=True)
+
+        if identity['role'] != 'admin' and case[6] != identity['id']:
+            raise HTTPException(403, 'Only case owner can modify')
+
+        if case[1] != body.expected_version:
+            raise HTTPException(409, 'Stale version: refresh case before updating')
+
+        profile = ApplicantProfile.model_validate(case[4])
+
+        if not profile.consent_to_process:
+            raise HTTPException(409, 'Consent is not active')
+
+        profile.consent_to_process = False
+        timestamp = datetime.now(timezone.utc)
+
+        conn.execute(
+            "SELECT set_config('app.actor_id', %s, true)",
+            (identity['id'],),
+        )
+
+        row = conn.execute(
+            """
+            UPDATE tenant_app.cases
+            SET profile_json=%s::jsonb,
+                consent_withdrawn_at=%s,
+                consent_withdrawn_by=%s,
+                version=version+1,
+                updated_at=%s
+            WHERE id=%s AND consent_withdrawn_at IS NULL
+            RETURNING version
+            """,
+            (
+                profile.model_dump_json(),
+                timestamp,
+                identity['id'],
+                timestamp,
+                case[0],
+            ),
+        ).fetchone()
+
+        if row is None:
+            raise HTTPException(409, 'Consent already withdrawn')
+
+    return {
+        'case_id': str(case[0]),
+        'version': row[0],
+        'consent_withdrawn_at': timestamp.isoformat(),
+        'consent_withdrawn_by': identity['id'],
+    }
 
 
 # Sprint 15B: PostgreSQL assessment persistence

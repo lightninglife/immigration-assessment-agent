@@ -1429,3 +1429,38 @@ Both endpoints reuse `app/document_readiness.py` to return:
 
 This feature remains restricted to fictional applicant data and is not
 production-ready.
+
+### Sprint 22F — Privacy and Consent Withdrawal
+
+Sprint 22F extends the professional pilot's privacy and consent controls across the SQLite workspace and optional PostgreSQL pilot.
+
+**Consent enforcement**
+- Applicant profiles include `consent_to_process`, defaulting to `false`.
+- Case creation, ordinary profile updates, and new assessments require affirmative consent.
+- Authorized case owners or administrators can withdraw consent using the authenticated case withdrawal endpoint with optimistic version checking.
+- Withdrawal changes consent to `false`, increments the case version, and records the withdrawal timestamp and actor.
+- Ordinary case updates cannot reactivate consent after withdrawal.
+
+**SQLite safeguards**
+- Consent withdrawal records case and security audit events.
+- Withdrawal and auditing occur in one transaction; audit failures roll back the withdrawal.
+- Tenant isolation and ownership restrictions apply.
+- Case deletion removes dependent assessment reviews before assessments, preserving referential integrity.
+
+**PostgreSQL safeguards**
+- Migration `postgres/009_consent_withdrawal.sql` introduces withdrawal metadata and tenant-scoped audit records.
+- Forced row-level security protects consent audit records.
+- Restricted audit-function ownership separates audit insertion privileges from the application runtime.
+- Database triggers guard against modifying or reversing recorded withdrawals.
+- The PostgreSQL API rejects ordinary case updates after withdrawal.
+
+**Validation**
+- Full regression: 355 passed, 5 skipped, 1 pre-existing deprecation warning.
+- PostgreSQL consent tests use simulated database adapters.
+- Migration security checks are structural; migration execution and trigger behaviour have not yet been verified against a live PostgreSQL instance.
+
+**Current limitations**
+- Consent withdrawal does not automatically delete applicant records.
+- Existing documents, assessments, and audit records remain subject to separate retention and deletion policies.
+- This sprint does not establish a complete processing freeze across every document, evidence, or review operation.
+- The system remains a development prototype using fictional applicant data, not a production-ready immigration compliance platform.
