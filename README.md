@@ -1797,3 +1797,36 @@ RLS alone does not authenticate tenant identity. The application must
 derive tenant context from trusted authentication and authorization.
 The tests do not exhaustively cover SQL injection, compromised application
 credentials, all database permissions, or every possible attack path.
+
+
+### Sprint 22O — Authenticated PostgreSQL tenant boundary
+
+Sprint 22O adds a live PostgreSQL integration regression test
+(`tests/test_sprint22o_tenant_auth_live.py`) covering the boundary
+between authenticated HTTP sessions and PostgreSQL tenant isolation.
+
+Verified behavior:
+
+- Two fictional firms authenticate using real bearer tokens.
+- Each firm can list its own PostgreSQL cases but not the other's.
+- Forged `X-Tenant-ID` headers and `tenant_id` query parameters
+  cannot override the authenticated tenant in the tested endpoints.
+- Cross-tenant case retrieval returns HTTP 404.
+- Logging out revokes subsequent PostgreSQL API access using that token.
+- Disabling an account prevents further PostgreSQL API access.
+- Revoking Firm A's session does not invalidate Firm B's session.
+
+Validation: **396 passed, 0 failed, 0 skipped, 9 warnings**
+with live PostgreSQL tests enabled.
+
+Security limitations:
+
+- These tests cover selected HTTP authentication and tenant-isolation
+  paths, not every endpoint or possible attack.
+- PostgreSQL RLS depends on the application correctly deriving tenant
+  identity from authenticated server-side state.
+- As documented in Sprint 22N, a compromised restricted database login
+  may be able to set `app.tenant_id` arbitrarily. HTTP authentication
+  tests do not eliminate that database-level trust limitation.
+- Production deployment still requires appropriate credential isolation,
+  transport security, auditing, and operational security controls.
