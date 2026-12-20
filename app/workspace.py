@@ -17,6 +17,8 @@ from .models import ApplicantProfile, IntakeResponse
 from .intake import next_questions
 from .fsw import FSWDetails
 from .unified import UnifiedRequest, assess_all
+from .review_models import CreateReviewRequest, ReviewTransitionRequest
+from .review_workflow import can_transition
 
 router = APIRouter(prefix='/v1/workspace', tags=['Professional workspace (authenticated prototype)'], dependencies=[Depends(require_identity)])
 
@@ -46,6 +48,20 @@ def connection():
             created_at TEXT NOT NULL, assessment_json TEXT NOT NULL, ruleset TEXT NOT NULL,
             input_sha256 TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS assessment_reviews (
+            id TEXT PRIMARY KEY,
+            assessment_id TEXT NOT NULL REFERENCES assessments(id),
+            status TEXT NOT NULL DEFAULT 'draft'
+                CHECK (status IN ('draft', 'in_review', 'approved', 'rejected')),
+            reviewer_notes TEXT NOT NULL DEFAULT '',
+            version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+            reviewer_id TEXT REFERENCES users(id),
+            reviewed_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_assessment_reviews_assessment
+            ON assessment_reviews(assessment_id);
         CREATE TABLE IF NOT EXISTS evidence (
             id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id),
             label TEXT NOT NULL, status TEXT NOT NULL, notes TEXT NOT NULL,
@@ -349,6 +365,174 @@ def run_assessment(case_id: str, identity=Depends(require_identity)):
                      (assessment_id, case_id, timestamp, json.dumps(payload), result.ruleset, fingerprint))
         event(conn, case_id, 'assessment_created', {'assessment_id':assessment_id, 'case_version':row['version'], 'ruleset':result.ruleset})
         return {'id':assessment_id, 'case_id':case_id, 'case_version':row['version'], 'created_at':timestamp, 'input_sha256':fingerprint, 'assessment':payload}
+
+
+# Sprint 22D: human professional review of stored assessment snapshots.
+
+@router.post(
+    '/cases/{case_id}/assessments/{assessment_id}/reviews',
+    status_code=201,
+)
+def create_assessment_review(
+    case_id: str,
+    assessment_id: str,
+    body: CreateReviewRequest,
+    identity=Depends(require_identity),
+):
+    require_role(identity, 'admin', 'reviewer')
+
+    with connection() as conn:
+        get_case_row(conn, case_id, identity)
+
+        assessment = conn.execute(
+            'SELECT id FROM assessments WHERE id=? AND case_id=?',
+            (assessment_id, case_id),
+        ).fetchone()
+
+        if assessment is None:
+            raise HTTPException(404, 'Assessment not found')
+
+        review_id = str(uuid4())
+        timestamp = now()
+
+        conn.execute(
+            """INSERT INTO assessment_reviews
+               (id, assessment_id, status, reviewer_notes,
+                version, created_at, updated_at)
+               VALUES (?, ?, 'draft', ?, 1, ?, ?)""",
+            (review_id, assessment_id, body.reviewer_notes,
+             timestamp, timestamp),
+        )
+
+        event(conn, case_id, 'assessment_review_created', {
+            'assessment_id': assessment_id,
+            'review_id': review_id,
+        })
+
+        return {
+            'id': review_id,
+            'case_id': case_id,
+            'assessment_id': assessment_id,
+            'status': 'draft',
+            'version': 1,
+            'reviewer_notes': body.reviewer_notes,
+            'reviewer_id': None,
+            'reviewed_at': None,
+        }
+
+
+
+@router.get('/cases/{case_id}/assessments/{assessment_id}/reviews')
+def list_assessment_reviews(
+    case_id: str,
+    assessment_id: str,
+    identity=Depends(require_identity),
+):
+    with connection() as conn:
+        get_case_row(conn, case_id, identity)
+
+        assessment = conn.execute(
+            'SELECT id FROM assessments WHERE id=? AND case_id=?',
+            (assessment_id, case_id),
+        ).fetchone()
+
+        if assessment is None:
+            raise HTTPException(404, 'Assessment not found')
+
+        rows = conn.execute(
+            """SELECT id, assessment_id, status, version,
+                      reviewer_notes, reviewer_id, reviewed_at,
+                      created_at, updated_at
+               FROM assessment_reviews
+               WHERE assessment_id=?
+               ORDER BY created_at DESC, id DESC""",
+            (assessment_id,),
+        ).fetchall()
+
+        return {
+            'case_id': case_id,
+            'assessment_id': assessment_id,
+            'reviews': [dict(row) for row in rows],
+        }
+
+
+
+@router.post(
+    '/cases/{case_id}/assessments/{assessment_id}/reviews/{review_id}/transition'
+)
+def transition_assessment_review(
+    case_id: str,
+    assessment_id: str,
+    review_id: str,
+    body: ReviewTransitionRequest,
+    identity=Depends(require_identity),
+):
+    require_role(identity, 'admin', 'reviewer')
+
+    with connection() as conn:
+        get_case_row(conn, case_id, identity)
+
+        # Acquire the SQLite write lock before reading the review version.
+        # This prevents concurrent transitions from accepting the same version.
+        conn.execute('BEGIN IMMEDIATE')
+
+        row = conn.execute(
+            """SELECT r.status, r.version
+               FROM assessment_reviews AS r
+               JOIN assessments AS a ON a.id = r.assessment_id
+               WHERE r.id=? AND r.assessment_id=? AND a.case_id=?""",
+            (review_id, assessment_id, case_id),
+        ).fetchone()
+
+        if row is None:
+            raise HTTPException(404, 'Review not found')
+
+        if row['version'] != body.expected_version:
+            raise HTTPException(
+                409, 'Stale review version: refresh before updating'
+            )
+
+        if not can_transition(row['status'], body.status):
+            raise HTTPException(409, 'Invalid review status transition')
+
+        final = body.status in ('approved', 'rejected')
+        timestamp = now()
+
+        conn.execute(
+            """UPDATE assessment_reviews
+               SET status=?, version=version+1,
+                   reviewer_id=?, reviewer_notes=?,
+                   reviewed_at=?, updated_at=?
+               WHERE id=?""",
+            (
+                body.status,
+                identity['id'] if final else None,
+                body.reviewer_notes,
+                timestamp if final else None,
+                timestamp,
+                review_id,
+            ),
+        )
+
+        event(conn, case_id, 'assessment_review_transitioned', {
+            'assessment_id': assessment_id,
+            'review_id': review_id,
+            'from_status': row['status'],
+            'to_status': body.status,
+            'version': row['version'] + 1,
+        })
+
+        return {
+            'id': review_id,
+            'case_id': case_id,
+            'assessment_id': assessment_id,
+            'status': body.status,
+            'version': row['version'] + 1,
+            'reviewer_id': identity['id'] if final else None,
+            'reviewer_notes': body.reviewer_notes,
+            'reviewed_at': timestamp if final else None,
+        }
+
 
 @router.get('/cases/{case_id}/assessments')
 def assessment_history(case_id: str, identity=Depends(require_identity)):
