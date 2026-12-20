@@ -1675,3 +1675,28 @@ completed with **376 passed, 5 skipped, 2 warnings**.
 source checks. Actual PostgreSQL transaction concurrency, row-lock
 contention, and database-level enforcement have not been validated
 against a live PostgreSQL instance.
+
+### Sprint 22L — PostgreSQL consent enforcement behavioral tests
+
+Added four behavioral regression tests using existing fictional PostgreSQL
+test adapters to verify that withdrawn applicant consent prevents processing
+mutations without changing stored records.
+
+Covered operations:
+
+- Document creation: returns HTTP 409 without inserting a document.
+- Document review: returns HTTP 409 without modifying document metadata.
+- Professional review creation: returns HTTP 409 without creating a review
+  or audit event.
+- Professional review transition: returns HTTP 409 without changing review
+  status, version, or audit history.
+
+Four additional source-level assertions verify that all four protected operations request a PostgreSQL case-row lock.
+
+**Validation:** `IMMIGRATION_PG_PILOT_ENABLED=1 python -m pytest -q`
+completed with **384 passed, 5 skipped, 2 warnings**.
+
+**Limitations:** These tests use mocked PostgreSQL adapters. They validate
+application-level behavior but do not prove actual PostgreSQL row-lock
+contention, transaction isolation, or concurrent consent withdrawal safety.
+Live PostgreSQL integration testing remains future work.
