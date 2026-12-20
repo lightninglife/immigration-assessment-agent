@@ -81,13 +81,14 @@ def create_review_fixture():
             VALUES ('{tenant_id}', 'Sprint 18B Fictional Firm');
 
             INSERT INTO tenant_app.cases (
-                tenant_id, id, applicant_id, owner_id
+                tenant_id, id, applicant_id, owner_id, profile_json
             )
             VALUES (
                 '{tenant_id}',
                 '{case_id}',
                 'fictional-review-applicant',
-                'fictional-reviewer-001'
+                'fictional-reviewer-001',
+                '{{"applicant_id":"fictional-review-applicant","consent_to_process":true}}'::jsonb
             );
 
             INSERT INTO tenant_app.assessments (
@@ -222,12 +223,13 @@ def create_multi_case_review_fixtures(tenant_id):
     for record in records:
         statements.append(f"""
             INSERT INTO tenant_app.cases (
-                tenant_id, id, applicant_id, owner_id
+                tenant_id, id, applicant_id, owner_id, profile_json
             )
             VALUES (
                 '{tenant_id}', '{record["case_id"]}',
                 'fictional-multi-case-applicant',
-                '{record["owner_id"]}'
+                '{record["owner_id"]}',
+                '{{"applicant_id":"fictional-multi-case-applicant","consent_to_process":true}}'::jsonb
             );
         """)
         statements.append(f"""
