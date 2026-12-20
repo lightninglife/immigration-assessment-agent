@@ -1622,3 +1622,29 @@ Limitations: this is prototype validation using fictional applicant data.
 The new enforcement tests exercise the SQLite workspace API. Live
 PostgreSQL pilot validation, concurrency testing, and a comprehensive
 privacy/security review remain necessary before production deployment.
+
+## Sprint 22J — Consent concurrency hardening
+
+Sprint 22J strengthens SQLite consent-withdrawal enforcement for
+professional pilot workflows.
+
+- Uses `BEGIN IMMEDIATE` to serialize consent withdrawal and eight
+  consent-protected processing mutations.
+- Performs initial case-access validation before acquiring the write
+  lock, preserving denied-access security auditing.
+- Reloads case state under the write lock before checking consent
+  or applying mutations.
+- Preserves HTTP 404 for unauthorized case access and HTTP 409
+  for processing attempts after consent withdrawal.
+- Keeps historical reads, access revocation, retention, and deletion
+  outside the applicant-processing consent guard.
+- Adds three concurrency-related regression tests, including an
+  overlapping HTTP evidence-creation request.
+
+Validation:
+`IMMIGRATION_PG_PILOT_ENABLED=1 python -m pytest -q`
+
+Result: 369 passed, 5 skipped, 2 warnings.
+
+Scope: SQLite professional-pilot hardening. PostgreSQL concurrency
+parity and live PostgreSQL validation remain separate work.
