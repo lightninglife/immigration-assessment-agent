@@ -868,18 +868,24 @@ Fictional test data only.
 
 ## Current development status
 
-- Completed and merged: Sprints 1–19, Sprints 20A–20T, and Sprints 21A–21C.
-- Latest merged sprint: **21C — Assessment reliability and rollback safeguards**.
-- Latest merged pull request: **#38**.
-- Main branch baseline: `ba83c49`.
-- Current development: **Sprint 21D — Privacy and data lifecycle**.
-- Standard regression after initial Sprint 21D implementation: **270 passed, 5 skipped, 1 warning**.
-- Latest full live PostgreSQL suite: **5 passed, 5 warnings** (Sprint 20T baseline; not rerun in Sprint 21D).
+- Completed and merged: Sprints 1–19, 20A–20T, and 21A–21K.
+- Latest merged sprint: **21K — Retention security and readiness review**.
+- Latest merged pull request: **#46**.
+- Main branch baseline before Sprint 22A: `817e562`.
+- Current development: **Sprint 22A — Professional pilot requirements**.
+- Latest full regression baseline: **320 passed, 5 skipped, 1 warning**.
 - Environment: Local development, fictional applicant data only.
 
-**Not production-ready.** Real applicant information must not be used until appropriate security, privacy, compliance, and professional oversight requirements are satisfied.
+**Not production-ready.** Real applicant information must not be used
+until security, privacy, compliance, operational, and professional
+oversight requirements are satisfied.
 
-Run standard tests with `python -m pytest -q`. Live PostgreSQL tests require the explicitly enabled pilot configuration and restricted database credentials.
+Professional pilot requirements and acceptance criteria:
+[docs/professional-pilot-requirements.md](docs/professional-pilot-requirements.md).
+
+Run standard tests with `python -m pytest -q`.
+Live PostgreSQL tests require explicitly enabled pilot configuration
+and restricted database credentials.
 
 ## Sprint 21B — Assessment freshness tracking
 
