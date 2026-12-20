@@ -93,6 +93,10 @@ def set_user_active(user_id, active, actor, tenant_id=DEFAULT_TENANT):
 
 def login(body: LoginRequest):
     with connect() as c:
+        # Serialize rate-limit checks and attempt updates across SQLite
+        # connections before reading the failed-attempt count.
+        c.execute('BEGIN IMMEDIATE')
+
         # Per-username throttling; shared by all API workers through SQLite.
         # This is a local prototype safeguard, not IP-aware edge rate limiting.
         key = hashlib.sha256(body.username.strip().casefold().encode()).hexdigest()

@@ -835,17 +835,47 @@ authorization and integration paths.
 No database migration or additional dependency was required.
 Fictional test data only.
 
+## Sprint 21A — Authentication transaction hardening
+
+Strengthened the local SQLite authentication prototype by explicitly
+starting a `BEGIN IMMEDIATE` transaction before checking failed-login
+attempt counts.
+
+Security and regression coverage:
+
+- Made serialization of login throttling checks and attempt updates
+  explicit rather than relying on the preceding cleanup `DELETE`.
+- Added a six-request concurrent failed-login regression test.
+- Verified the expected threshold behavior: five HTTP 401 responses
+  followed by one HTTP 429 response.
+- Repeated the concurrency test 20 times successfully.
+- Retained existing password hashing, session handling, role-based
+  authorization, and tenant-scoping behavior.
+
+Validation:
+
+- Targeted authentication tests: **19 passed, 1 warning**.
+- Standard regression: **260 passed, 5 skipped, 1 warning**.
+- `git diff --check`: passed.
+
+The warning concerns an existing Starlette/httpx deprecation.
+No database migration or additional dependency was required.
+
+This is local-prototype hardening only. SQLite throttling does not
+replace production-grade authentication, network-level rate limiting,
+TLS, security monitoring, or professional security review.
+Fictional test data only.
+
 ## Current development status
 
-- Completed and merged: Sprints 1–19 and Sprints 20A–20S.
-- Latest merged sprint: **20S — Authorized review audit-history CSV export**.
-- Latest merged pull request: **#34**.
-- Main branch baseline: `d12adca`.
-- Standard regression: **259 passed, 5 skipped, 1 warning** on the Sprint 20T development branch.
-- CSV unit tests: **22 passed**.
-- Latest full live PostgreSQL suite: **5 passed, 5 warnings**.
-- Current development: **Sprint 20T — Final security and regression hardening**, validated and pending pull request.
-- Next planned milestone: **Sprint 21 — Practical product readiness**.
+- Completed and merged: Sprints 1–19 and Sprints 20A–20T.
+- Latest merged sprint: **20T — Final security and regression hardening**.
+- Latest merged pull request: **#35**.
+- Main branch baseline: `eb4b639`.
+- Current development: **Sprint 21A — Authentication transaction hardening**, validated and pending pull request.
+- Standard regression: **260 passed, 5 skipped, 1 warning**.
+- Latest full live PostgreSQL suite: **5 passed, 5 warnings** (Sprint 20T baseline; not rerun in Sprint 21A).
+- Next planned milestone: **Sprint 21B — Professional workflow readiness**.
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until appropriate security, privacy, compliance, and professional oversight requirements are satisfied.
