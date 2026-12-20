@@ -188,27 +188,51 @@ def list_postgres_assessments(
     with adapter().tenant_transaction(_tenant(identity)) as conn:
         case = _visible_case(conn, case_id, identity)
 
+        profile = ApplicantProfile.model_validate(case[4])
+        fsw = FSWDetails.model_validate(case[5])
+
+        current_fingerprint = hashlib.sha256(
+            json.dumps(
+                {
+                    'profile': profile.model_dump(mode='json'),
+                    'fsw': fsw.model_dump(mode='json'),
+                },
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+
         rows = conn.execute(
-            """
+            '''
             SELECT id, result_json
             FROM tenant_app.assessments
             WHERE case_id = %s
             ORDER BY (result_json->>'created_at') DESC, id DESC
-            """,
+            ''',
             (case[0],),
         ).fetchall()
 
-    return {
-        'items': [
-            {
-                'id': str(row[0]),
-                'case_id': str(case[0]),
-                **row[1],
-            }
-            for row in rows
-        ]
-    }
+    items = []
 
+    for row in rows:
+        snapshot = row[1]
+        saved_fingerprint = snapshot.get('input_sha256')
+
+        if not saved_fingerprint:
+            freshness = 'unknown'
+        elif saved_fingerprint == current_fingerprint:
+            freshness = 'current'
+        else:
+            freshness = 'stale'
+
+        items.append({
+            'id': str(row[0]),
+            'case_id': str(case[0]),
+            **snapshot,
+            'freshness': freshness,
+            'current_case_version': case[1],
+        })
+
+    return {'items': items}
 
 # Sprint 15C: PostgreSQL document metadata
 

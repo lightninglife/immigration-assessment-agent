@@ -881,3 +881,36 @@ Fictional test data only.
 **Not production-ready.** Real applicant information must not be used until appropriate security, privacy, compliance, and professional oversight requirements are satisfied.
 
 Run standard tests with `python -m pytest -q`. Live PostgreSQL tests require the explicitly enabled pilot configuration and restricted database credentials.
+
+## Sprint 21B — Assessment freshness tracking
+
+Assessment history now reports input freshness for both SQLite
+and the opt-in PostgreSQL pilot.
+
+Each assessment-history item includes:
+
+- `freshness`: `current`, `stale`, or `unknown`.
+- `current_case_version`: the case version at history retrieval.
+
+Freshness compares the stored assessment's `input_sha256` against
+a SHA-256 fingerprint of the case's current, normalized applicant
+profile and FSW details.
+
+- `current`: the stored and current input fingerprints match.
+- `stale`: the fingerprints differ.
+- `unknown`: the historical snapshot has no input fingerprint.
+
+A case version change alone does not make an assessment stale.
+Restoring the original assessment inputs can return its freshness
+to `current`. Historical assessment results remain unchanged.
+
+Freshness describes **input consistency only**. It does not
+establish immigration eligibility, verify supporting evidence,
+or guarantee that the assessment uses the latest immigration
+rules or policies. A licensed professional must review results.
+
+PostgreSQL assessment history retains tenant-scoped access
+controls. The PostgreSQL backend remains an opt-in pilot.
+
+Validation: 262 passed, 5 skipped, 1 existing deprecation
+warning in the full pytest suite.
