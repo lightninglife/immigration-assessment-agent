@@ -1056,3 +1056,36 @@ applicant data only.
 
 Sprint 21F regression tests are in
 `tests/test_sprint21f_retention_preview.py`.
+
+### Sprint 21G — Retention preview pagination
+
+The authenticated SQLite retention-preview endpoint supports
+deterministic pagination:
+
+`GET /v1/workspace/retention-preview?days=365&limit=50&offset=0`
+
+- `days` is required and accepts values from 1 through 36500.
+- `limit` defaults to 50 and accepts values from 1 through 100.
+- `offset` defaults to 0 and must be nonnegative.
+- Candidates are ordered by UTC-normalized `updated_at` ascending,
+  then by `case_id` ascending to break timestamp ties.
+- `candidate_count` reports all qualifying cases for the
+  authenticated tenant before pagination.
+- `candidates` contains only the requested page.
+- An offset beyond the total returns an empty candidate list.
+- Existing administrator-only authorization and SQL-level tenant
+  isolation remain enforced.
+- The endpoint is read-only and returns no applicant profiles.
+
+**Limitations:** Offset pagination is calculated independently
+for each request. If cases are added, updated, or deleted between
+requests, page contents may shift. The implementation currently
+collects and sorts all qualifying cases in memory before slicing;
+pagination limits response size, not database scanning or memory use.
+
+This is a SQLite prototype feature, not automated retention
+enforcement. PostgreSQL support and backup cleanup are outside
+this sprint. Use fictional applicant data only.
+
+Sprint 21G tests:
+`tests/test_sprint21g_retention_pagination.py`.

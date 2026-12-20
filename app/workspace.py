@@ -149,6 +149,8 @@ def list_cases(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0
 @router.get('/retention-preview')
 def retention_preview(
     days: int = Query(..., ge=1, le=36500),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     identity=Depends(require_identity),
 ):
     """Preview inactive cases belonging to the authenticated tenant."""
@@ -187,12 +189,16 @@ def retention_preview(
         key=lambda item: (item['updated_at'], item['case_id'])
     )
 
+    total = len(candidates)
+
     return {
         'threshold_days': days,
         'as_of': as_of.isoformat(),
         'cutoff': cutoff.isoformat(),
-        'candidate_count': len(candidates),
-        'candidates': candidates,
+        'candidate_count': total,
+        'limit': limit,
+        'offset': offset,
+        'candidates': candidates[offset:offset + limit],
     }
 
 
