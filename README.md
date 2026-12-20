@@ -1530,3 +1530,68 @@ the professional review state associated with its saved assessment snapshot.
   `PyPDF2` library; a future dependency update may be appropriate.
 - Fictional applicant data only. Production deployment requires
   independent security, privacy, operational, and professional review.
+
+### Sprint 22H — End-to-End Professional Pilot Validation
+
+Sprint 22H adds automated end-to-end integration coverage for the
+fictional-data professional pilot using existing SQLite workspace APIs.
+
+**Professional pilot scenario**
+
+- Authenticate a fictional professional pilot administrator using the
+  existing bearer-token authentication workflow.
+- Create a fictional applicant case with affirmative processing consent.
+- Retrieve adaptive intake questions identifying missing applicant data.
+- Save a preliminary immigration assessment snapshot.
+- Register fictional evidence and document metadata.
+- Confirm outstanding documents are reported as requiring action.
+- Retrieve the assessment-specific document checklist.
+- Create and transition a professional review through
+  `draft -> in_review -> rejected`.
+- Generate a PDF disclosing the professional review outcome and
+  distinguishing it from an IRCC decision.
+- Verify case audit events for major workflow operations.
+- Confirm unauthenticated PDF access is denied.
+
+**Tenant isolation**
+
+- Separate fictional firms authenticate independently.
+- Cross-tenant access to case details, intake, assessments, evidence,
+  documents, readiness, checklist, reviews, PDF, and audit is denied.
+- Cross-tenant review creation is rejected.
+- The owning firm retains access to its own case.
+
+**Consent safeguards**
+
+- Case creation without affirmative consent is rejected.
+- Authorized consent withdrawal records the actor and timestamp,
+  increments the case version, and generates an audit event.
+- New assessment snapshots and ordinary case updates are blocked
+  after consent withdrawal.
+- Repeated withdrawal attempts are rejected.
+- Previously saved assessments remain subject to separate retention
+  and deletion policies.
+
+**Validation**
+
+- Three new end-to-end integration tests.
+- Full regression:
+  `IMMIGRATION_PG_PILOT_ENABLED=1 python -m pytest -q`
+- Result: 364 passed, 5 skipped, 2 dependency deprecation warnings.
+- PostgreSQL pilot regression tests use simulated adapters; no live
+  PostgreSQL deployment is validated by this sprint.
+
+**Limitations**
+
+- All applicant and firm information is fictional.
+- This sprint validates existing SQLite API workflows, not a
+  production user interface or live professional pilot.
+- Professional review rejection is an internal workflow decision,
+  not an IRCC decision or a determination of immigration eligibility.
+- Document status does not automatically establish eligibility,
+  completeness of required evidence, or professional approval.
+- Consent withdrawal does not yet enforce a complete processing
+  freeze across every evidence, document, and review operation.
+- Security, privacy, retention, operational readiness, and
+  professional oversight require further validation before
+  production use with real applicant information.
