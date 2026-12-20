@@ -27,7 +27,13 @@ class NewUser(BaseModel):
 def add_user(body: NewUser, identity=Depends(require_identity)):
     require_role(identity, 'admin')
     try:
-        uid = create_user(body.username, body.password, body.role, tenant_id=identity['tenant_id'])
+        uid = create_user(
+            body.username,
+            body.password,
+            body.role,
+            tenant_id=identity['tenant_id'],
+            actor_id=identity['id'],
+        )
     except ValueError as e:
         from fastapi import HTTPException
         raise HTTPException(422, str(e))
