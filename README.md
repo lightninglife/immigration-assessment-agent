@@ -868,14 +868,13 @@ Fictional test data only.
 
 ## Current development status
 
-- Completed and merged: Sprints 1–19, Sprints 20A–20T, and Sprints 21A–21B.
-- Latest merged sprint: **21B — Assessment freshness tracking**.
-- Latest merged pull request: **#37**.
-- Main branch baseline: `dcc216f`.
-- Current development: **Sprint 21C — Assessment reliability and rollback safeguards**.
-- Standard regression: **265 passed, 5 skipped, 1 warning**.
-- Latest full live PostgreSQL suite: **5 passed, 5 warnings** (Sprint 20T baseline; not rerun in Sprint 21C).
-- Next planned milestone: **Sprint 21D — Privacy and data lifecycle**.
+- Completed and merged: Sprints 1–19, Sprints 20A–20T, and Sprints 21A–21C.
+- Latest merged sprint: **21C — Assessment reliability and rollback safeguards**.
+- Latest merged pull request: **#38**.
+- Main branch baseline: `ba83c49`.
+- Current development: **Sprint 21D — Privacy and data lifecycle**.
+- Standard regression after initial Sprint 21D implementation: **270 passed, 5 skipped, 1 warning**.
+- Latest full live PostgreSQL suite: **5 passed, 5 warnings** (Sprint 20T baseline; not rerun in Sprint 21D).
 - Environment: Local development, fictional applicant data only.
 
 **Not production-ready.** Real applicant information must not be used until appropriate security, privacy, compliance, and professional oversight requirements are satisfied.
@@ -952,3 +951,59 @@ All tests use fictional applicant data.
 These safeguards establish regression coverage for the tested
 failure scenarios, not comprehensive assessment correctness or
 production readiness.
+
+## Sprint 21D — Privacy and data lifecycle (SQLite prototype)
+
+Added an administrator-only case deletion endpoint for the local
+SQLite workspace:
+
+`DELETE /v1/workspace/cases/{case_id}?confirm=DELETE`
+
+The endpoint requires a valid bearer token with the `admin` role
+and the exact confirmation value `DELETE`.
+
+Security and lifecycle behavior:
+
+- Tenant isolation is enforced before deletion. A case belonging
+  to another tenant returns HTTP 404.
+- Reviewers cannot delete cases, including cases they own.
+- Missing or incorrect confirmation returns HTTP 422.
+- A successful deletion removes the case and its related
+  assessment snapshots, evidence, document metadata, case
+  activity events, and case access grants.
+- Related-record deletion and the `case_deleted` security event
+  occur in one SQLite transaction. Audit failure rolls back
+  the deletion.
+- `BEGIN IMMEDIATE` serializes SQLite writers before the case
+  existence and tenant checks.
+- The retained security event contains the actor and case
+  identifier, not the applicant profile or document contents.
+- Repeating a successfully completed deletion returns HTTP 404.
+
+This endpoint permanently removes the selected case from the
+**active SQLite database**. The application does not provide
+an undo operation. Operators should verify the case identifier
+and tenant before issuing a confirmed deletion.
+
+**Privacy limitations:** Deletion does not erase existing SQLite
+backups, restored database copies, exported PDFs, downloaded
+reports, external logs, or underlying storage remnants.
+The security event intentionally retains the deleted case ID
+and actor ID. No automated retention schedule, backup-expiry
+workflow, secure-erasure guarantee, or legal-hold process
+has been implemented.
+
+The opt-in PostgreSQL pilot does **not** gain case deletion
+from this change. Its related review and audit tables require
+a separately designed, tenant-safe deletion workflow.
+
+Validation:
+
+- Sprint 21D targeted tests: **7 passed, 1 existing warning**.
+- Full regression after initial implementation: **270 passed,
+  5 skipped, 1 existing warning**.
+- No database migration or new dependency required.
+
+This is local-prototype lifecycle functionality, not a
+production privacy-compliance certification. Use fictional
+applicant records only.
