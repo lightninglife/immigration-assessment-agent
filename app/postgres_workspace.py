@@ -82,6 +82,19 @@ def _visible_case(conn,case_id,identity, lock=False):
         raise HTTPException(404,'Case not found')
     return row
 
+def _require_active_postgres_consent(case):
+    """Require active consent after locking and authorizing the case."""
+    if case[7] is not None:
+        raise HTTPException(
+            409, 'Consent withdrawn: applicant processing is disabled'
+        )
+    profile = ApplicantProfile.model_validate(case[4])
+    if not profile.consent_to_process:
+        raise HTTPException(
+            409, 'Active applicant consent is required for processing'
+        )
+
+
 @router.get('/cases/{case_id}')
 def read_case(case_id: str,identity=Depends(require_identity)):
     with adapter().tenant_transaction(_tenant(identity)) as conn:
@@ -339,6 +352,8 @@ def create_postgres_document(
         if identity['role'] != 'admin' and case[6] != identity['id']:
             raise HTTPException(403, 'Only case owner can modify')
 
+        _require_active_postgres_consent(case)
+
         document_id = str(uuid4())
         timestamp = datetime.now(timezone.utc)
         verified = timestamp if body.status == 'verified' else None
@@ -438,6 +453,8 @@ def review_postgres_document(
 
         if identity['role'] != 'admin' and case[6] != identity['id']:
             raise HTTPException(403, 'Only case owner can modify')
+
+        _require_active_postgres_consent(case)
 
         old = conn.execute(
             """
@@ -591,7 +608,8 @@ def create_postgres_review(
             "SELECT set_config('app.actor_id', %s, true)",
             (identity['id'],),
         )
-        case = _visible_case(conn, case_id, identity)
+        case = _visible_case(conn, case_id, identity, lock=True)
+        _require_active_postgres_consent(case)
 
         row = conn.execute(
             """
@@ -871,7 +889,8 @@ def transition_postgres_review(
         raise HTTPException(404, 'Review not found') from None
 
     with adapter().tenant_transaction(_tenant(identity)) as conn:
-        case = _visible_case(conn, case_id, identity)
+        case = _visible_case(conn, case_id, identity, lock=True)
+        _require_active_postgres_consent(case)
 
         conn.execute(
             "SELECT set_config('app.actor_id', %s, true)",

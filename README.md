@@ -1648,3 +1648,30 @@ Result: 369 passed, 5 skipped, 2 warnings.
 
 Scope: SQLite professional-pilot hardening. PostgreSQL concurrency
 parity and live PostgreSQL validation remain separate work.
+
+### Sprint 22K — PostgreSQL consent enforcement parity
+
+PostgreSQL pilot processing mutations now enforce active applicant consent
+under a locked case row.
+
+- Added a shared consent guard that rejects processing when
+  `consent_withdrawn_at` is set or the applicant profile has
+  `consent_to_process=False`.
+- Added consent checks to document registration, document review,
+  professional review creation, and professional review transitions.
+- Professional review creation and transitions now acquire a PostgreSQL
+  case-row lock (`SELECT ... FOR UPDATE`) before checking consent.
+- Existing assessment creation retains its active-consent validation
+  and case-row lock.
+- Updated legacy mocked PostgreSQL fixtures to use fictional applicants
+  with active consent.
+- Added seven regression tests covering consent decisions and the
+  required locking/guard sequence.
+
+**Validation:** `IMMIGRATION_PG_PILOT_ENABLED=1 python -m pytest -q`
+completed with **376 passed, 5 skipped, 2 warnings**.
+
+**Limitation:** PostgreSQL tests use mocked database behavior and static
+source checks. Actual PostgreSQL transaction concurrency, row-lock
+contention, and database-level enforcement have not been validated
+against a live PostgreSQL instance.
