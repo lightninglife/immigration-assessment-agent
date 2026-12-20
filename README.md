@@ -1089,3 +1089,43 @@ this sprint. Use fictional applicant data only.
 
 Sprint 21G tests:
 `tests/test_sprint21g_retention_pagination.py`.
+
+### Sprint 21H — SQLite retention-preview query scaling
+
+Sprint 21H improves the authenticated, admin-only SQLite retention
+preview endpoint introduced in Sprints 21F and 21G.
+
+Implementation:
+
+- SQLite performs retention candidate filtering and counting.
+- SQLite orders candidates by normalized UTC timestamp and case ID.
+- SQLite applies LIMIT and OFFSET before returning candidate rows.
+- Python no longer builds and sorts an in-memory list containing
+  every qualifying retention candidate.
+- A SQLite user-defined function validates and normalizes timestamps
+  using Python datetime parsing.
+- All timestamps belonging to the authenticated tenant are validated
+  before returning a page.
+- Malformed or timezone-naive timestamps continue to produce HTTP 500.
+- Tenant isolation, admin authorization, response fields, and
+  read-only behavior remain unchanged.
+- Regression tests cover UTC ordering, malformed timestamps outside
+  the requested page, and SQL-side pagination.
+
+Scalability limitations:
+
+- The existing tenant_id index is used for tenant filtering.
+- Timestamp validation and candidate counting still require scans
+  of the tenant's cases.
+- Normalized timestamps are calculated at query time rather than
+  stored in an indexed UTC column.
+- SQLite may use a temporary B-tree for chronological ordering.
+- LIMIT/OFFSET reduces returned rows but does not guarantee
+  constant-time pagination or eliminate temporary sorting.
+- The current implementation performs separate validation, count,
+  and page queries; it is not a single-snapshot reporting operation.
+- This is a prototype optimization, not a production-scale
+  retention engine or automatic deletion feature.
+
+No retention records are deleted or modified by this endpoint.
+The feature remains intended for fictional test data only.

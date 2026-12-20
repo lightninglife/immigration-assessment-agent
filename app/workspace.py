@@ -158,38 +158,64 @@ def retention_preview(
 
     as_of = datetime.now(timezone.utc)
     cutoff = as_of - timedelta(days=days)
-    candidates = []
+    def utc_timestamp(value):
+        try:
+            timestamp = datetime.fromisoformat(value)
+            if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+                raise ValueError('Timezone required')
+            return timestamp.astimezone(timezone.utc).isoformat()
+        except (TypeError, ValueError) as exc:
+            raise ValueError('Invalid case timestamp') from exc
 
     with connection() as conn:
-        rows = conn.execute(
-            'SELECT id, updated_at FROM cases WHERE tenant_id=?',
-            (identity['tenant_id'],),
+        conn.create_function(
+            'retention_utc_timestamp', 1, utc_timestamp
         )
 
-        for row in rows:
-            try:
-                timestamp = datetime.fromisoformat(row['updated_at'])
-            except (TypeError, ValueError) as exc:
-                raise HTTPException(
-                    500, 'Invalid case timestamp'
-                ) from exc
+        try:
+            # Validate all tenant timestamps without fetching each row
+            # into Python. SQLite invokes the validation function.
+            conn.execute(
+                '''
+                SELECT COUNT(retention_utc_timestamp(updated_at))
+                FROM cases
+                WHERE tenant_id=?
+                ''',
+                (identity['tenant_id'],),
+            ).fetchone()
 
-            if timestamp.tzinfo is None or timestamp.utcoffset() is None:
-                raise HTTPException(500, 'Invalid case timestamp')
+            total = conn.execute(
+                """
+                SELECT COUNT(*)
+                FROM cases
+                WHERE tenant_id=?
+                  AND retention_utc_timestamp(updated_at) <= ?
+                """,
+                (identity['tenant_id'], cutoff.isoformat()),
+            ).fetchone()[0]
 
-            timestamp = timestamp.astimezone(timezone.utc)
+            rows = conn.execute(
+                """
+                SELECT id,
+                       retention_utc_timestamp(updated_at) AS utc_updated_at
+                FROM cases
+                WHERE tenant_id=?
+                  AND retention_utc_timestamp(updated_at) <= ?
+                ORDER BY utc_updated_at ASC, id ASC
+                LIMIT ? OFFSET ?
+                """,
+                (
+                    identity['tenant_id'],
+                    cutoff.isoformat(),
+                    limit,
+                    offset,
+                ),
+            ).fetchall()
 
-            if timestamp <= cutoff:
-                candidates.append({
-                    'case_id': row['id'],
-                    'updated_at': timestamp.isoformat(),
-                })
-
-    candidates.sort(
-        key=lambda item: (item['updated_at'], item['case_id'])
-    )
-
-    total = len(candidates)
+        except (ValueError, __import__('sqlite3').OperationalError) as exc:
+            raise HTTPException(
+                500, 'Invalid case timestamp'
+            ) from exc
 
     return {
         'threshold_days': days,
@@ -198,7 +224,13 @@ def retention_preview(
         'candidate_count': total,
         'limit': limit,
         'offset': offset,
-        'candidates': candidates[offset:offset + limit],
+        'candidates': [
+            {
+                'case_id': row['id'],
+                'updated_at': row['utc_updated_at'],
+            }
+            for row in rows
+        ],
     }
 
 
