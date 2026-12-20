@@ -395,6 +395,10 @@ def withdraw_case_consent(
     require_role(identity, 'admin', 'reviewer')
 
     with connection() as conn:
+        # Check access before locking so denied-access auditing can write.
+        get_case_row(conn, case_id, identity)
+        conn.execute('BEGIN IMMEDIATE')
+        # Reload under the write lock to prevent stale case state.
         case = get_case_row(conn, case_id, identity)
 
         if identity['role'] != 'admin' and case['owner_id'] != identity['id']:
@@ -486,6 +490,10 @@ def create_assessment_review(
     require_role(identity, 'admin', 'reviewer')
 
     with connection() as conn:
+        # Audit denied access before acquiring SQLite's write lock.
+        get_case_row(conn, case_id, identity)
+        conn.execute('BEGIN IMMEDIATE')
+        # Revalidate access and consent against locked, current state.
         case = get_case_row(conn, case_id, identity)
         require_active_case_consent(case)
 
@@ -575,12 +583,13 @@ def transition_assessment_review(
     require_role(identity, 'admin', 'reviewer')
 
     with connection() as conn:
+        # Check access before locking so denied-access auditing can write.
+        get_case_row(conn, case_id, identity)
+        conn.execute('BEGIN IMMEDIATE')
+        # Reload under the write lock to prevent stale case state.
         case = get_case_row(conn, case_id, identity)
         require_active_case_consent(case)
 
-        # Acquire the SQLite write lock before reading the review version.
-        # This prevents concurrent transitions from accepting the same version.
-        conn.execute('BEGIN IMMEDIATE')
 
         row = conn.execute(
             """SELECT r.status, r.version
@@ -692,6 +701,10 @@ def assessment_history(case_id: str, identity=Depends(require_identity)):
 def add_evidence(case_id: str, body: EvidenceInput, identity=Depends(require_identity)):
     require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
+        # Audit denied access before acquiring SQLite's write lock.
+        get_case_row(conn, case_id, identity)
+        conn.execute('BEGIN IMMEDIATE')
+        # Revalidate access and consent against locked, current state.
         case = get_case_row(conn, case_id, identity)
         require_active_case_consent(case)
         if identity['role'] != 'admin' and conn.execute('SELECT owner_id FROM cases WHERE id=?',(case_id,)).fetchone()['owner_id'] != identity['id']:
@@ -711,6 +724,10 @@ def list_evidence(case_id: str, identity=Depends(require_identity)):
 def update_evidence(case_id: str, evidence_id: str, body: EvidenceUpdate, identity=Depends(require_identity)):
     require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
+        # Audit denied access before acquiring SQLite's write lock.
+        get_case_row(conn, case_id, identity)
+        conn.execute('BEGIN IMMEDIATE')
+        # Revalidate access and consent against locked, current state.
         case = get_case_row(conn, case_id, identity)
         require_active_case_consent(case)
         if identity['role'] != 'admin' and conn.execute('SELECT owner_id FROM cases WHERE id=?',(case_id,)).fetchone()['owner_id'] != identity['id']:
@@ -750,6 +767,10 @@ def document_view(row):
 def create_document(case_id: str, body: DocumentInput, identity=Depends(require_identity)):
     require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
+        # Audit denied access before acquiring SQLite's write lock.
+        get_case_row(conn, case_id, identity)
+        conn.execute('BEGIN IMMEDIATE')
+        # Revalidate access and consent against locked, current state.
         case = get_case_row(conn, case_id, identity)
         require_active_case_consent(case)
         if identity['role'] != 'admin' and conn.execute('SELECT owner_id FROM cases WHERE id=?',(case_id,)).fetchone()['owner_id'] != identity['id']:
@@ -773,6 +794,10 @@ def list_documents(case_id: str, identity=Depends(require_identity)):
 def review_document(case_id: str, document_id: str, body: DocumentUpdate, identity=Depends(require_identity)):
     require_role(identity, 'admin', 'reviewer')
     with connection() as conn:
+        # Audit denied access before acquiring SQLite's write lock.
+        get_case_row(conn, case_id, identity)
+        conn.execute('BEGIN IMMEDIATE')
+        # Revalidate access and consent against locked, current state.
         case = get_case_row(conn, case_id, identity)
         require_active_case_consent(case)
         if identity['role'] != 'admin' and conn.execute('SELECT owner_id FROM cases WHERE id=?',(case_id,)).fetchone()['owner_id'] != identity['id']:
@@ -931,6 +956,10 @@ class CaseAssignment(BaseModel):
 def assign_case(case_id: str, body: CaseAssignment, identity=Depends(require_identity)):
     require_role(identity, 'admin')
     with connection() as conn:
+        # Audit denied access before acquiring SQLite's write lock.
+        get_case_row(conn, case_id, identity)
+        conn.execute('BEGIN IMMEDIATE')
+        # Revalidate access and consent against locked, current state.
         case = get_case_row(conn, case_id, identity)
         require_active_case_consent(case)
         user = conn.execute('SELECT id FROM users WHERE id=? AND tenant_id=? AND active=1', (body.owner_id,identity.get('tenant_id', __import__('app.security',fromlist=['DEFAULT_TENANT']).DEFAULT_TENANT))).fetchone()
@@ -948,6 +977,10 @@ class CaseGrant(BaseModel):
 def grant_case_access(case_id: str, body: CaseGrant, identity=Depends(require_identity)):
     require_role(identity, 'admin')
     with connection() as conn:
+        # Audit denied access before acquiring SQLite's write lock.
+        get_case_row(conn, case_id, identity)
+        conn.execute('BEGIN IMMEDIATE')
+        # Revalidate access and consent against locked, current state.
         case = get_case_row(conn, case_id, identity)
         require_active_case_consent(case)
         user=conn.execute('SELECT id FROM users WHERE id=? AND tenant_id=? AND active=1',(body.user_id,identity.get('tenant_id', __import__('app.security',fromlist=['DEFAULT_TENANT']).DEFAULT_TENANT))).fetchone()
