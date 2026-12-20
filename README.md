@@ -1335,3 +1335,50 @@ Limitations:
 
 Readiness decision: continued local development and fictional-data
 pilot preparation only.
+
+### Sprint 22D — SQLite professional assessment review workflow
+
+Added authenticated professional assessment reviews to the primary SQLite
+workspace, complementing the existing optional PostgreSQL pilot workflow.
+
+**Endpoints**
+
+- `POST /v1/workspace/cases/{case_id}/assessments/{assessment_id}/reviews`
+  creates a review in `draft` status.
+- `GET /v1/workspace/cases/{case_id}/assessments/{assessment_id}/reviews`
+  lists reviews for an assessment.
+- `POST /v1/workspace/cases/{case_id}/assessments/{assessment_id}/reviews/{review_id}/transition`
+  updates a review using optimistic version checks.
+
+**Review lifecycle**
+
+`draft` → `in_review` → `approved` or `rejected`.
+
+Final review states cannot be changed. These statuses represent internal
+professional review decisions, not IRCC decisions or immigration approvals.
+
+**Security and audit**
+
+- Authentication and existing tenant, ownership, and case-grant restrictions.
+- Assessment-to-case relationship verification.
+- Admin/reviewer authorization for review creation and transitions.
+- Optimistic version checks and SQLite write locking for transitions.
+- Case audit events for review creation and status changes.
+- Foreign-key constraints linking reviews to stored assessments.
+
+**Limitations**
+
+- Local prototype using fictional applicant data only.
+- SQLite reviews do not generate AI explanations or drafts.
+- SQLite and PostgreSQL review workflows are not yet fully unified.
+- No production deployment or real applicant data until security, privacy,
+  operational, and professional pilot readiness requirements are satisfied.
+
+**Validation**
+
+Six Sprint 22D integration tests cover review creation, listing, transitions,
+version protection, tenant isolation, grants, assessment relationships, and
+audit events.
+
+Full regression: 335 passed, 5 skipped, with one existing dependency
+deprecation warning.
