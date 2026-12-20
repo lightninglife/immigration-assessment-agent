@@ -86,6 +86,10 @@ def connection():
         conn.execute('ALTER TABLE cases ADD COLUMN tenant_id TEXT')
     if conn.execute('SELECT 1 FROM cases WHERE tenant_id IS NULL LIMIT 1').fetchone():
         conn.execute('UPDATE cases SET tenant_id=? WHERE tenant_id IS NULL', (__import__('app.security',fromlist=['DEFAULT_TENANT']).DEFAULT_TENANT,))
+    if 'consent_withdrawn_at' not in columns:
+        conn.execute('ALTER TABLE cases ADD COLUMN consent_withdrawn_at TEXT')
+    if 'consent_withdrawn_by' not in columns:
+        conn.execute('ALTER TABLE cases ADD COLUMN consent_withdrawn_by TEXT')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_cases_tenant ON cases(tenant_id)')
     try:
         yield conn
@@ -103,6 +107,11 @@ class CaseInput(BaseModel):
 
 class CaseUpdate(CaseInput):
     expected_version: int = Field(ge=1)
+
+class ConsentWithdrawalRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    expected_version: int = Field(ge=1)
+
 
 class EvidenceInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -288,6 +297,17 @@ def delete_case(
         conn.execute('BEGIN IMMEDIATE')
         get_case_row(conn, case_id, identity)
 
+        # Remove professional reviews before their parent assessments.
+        conn.execute(
+            '''
+            DELETE FROM assessment_reviews
+            WHERE assessment_id IN (
+                SELECT id FROM assessments WHERE case_id=?
+            )
+            ''',
+            (case_id,),
+        )
+
         # Remove case-dependent records before deleting the parent.
         for table in (
             'assessments',
@@ -337,11 +357,74 @@ def update_case(case_id: str, body: CaseUpdate, identity=Depends(require_identit
             raise HTTPException(403, 'Only case owner can modify')
         if body.expected_version != old['version']:
             raise HTTPException(409, 'Stale version: refresh case before updating')
+        if old['consent_withdrawn_at'] is not None:
+            raise HTTPException(409, 'Consent withdrawn: ordinary updates are disabled')
         version = old['version'] + 1
         conn.execute('UPDATE cases SET applicant_id=?, profile_json=?, fsw_json=?, version=?, updated_at=? WHERE id=?',
                      (body.profile.applicant_id, body.profile.model_dump_json(), body.fsw.model_dump_json(), version, now(), case_id))
         event(conn, case_id, 'case_updated', {'from_version':old['version'], 'to_version':version})
         return case_view(get_case_row(conn, case_id, identity))
+
+@router.post('/cases/{case_id}/consent/withdraw')
+def withdraw_case_consent(
+    case_id: str,
+    body: ConsentWithdrawalRequest,
+    identity=Depends(require_identity),
+):
+    require_role(identity, 'admin', 'reviewer')
+
+    with connection() as conn:
+        case = get_case_row(conn, case_id, identity)
+
+        if identity['role'] != 'admin' and case['owner_id'] != identity['id']:
+            raise HTTPException(403, 'Only case owner can modify')
+
+        if body.expected_version != case['version']:
+            raise HTTPException(409, 'Stale version: refresh case before updating')
+
+        if case['consent_withdrawn_at'] is not None:
+            raise HTTPException(409, 'Consent already withdrawn')
+
+        profile = ApplicantProfile.model_validate_json(case['profile_json'])
+        if not profile.consent_to_process:
+            raise HTTPException(409, 'Consent is not active')
+
+        profile.consent_to_process = False
+        timestamp = now()
+        new_version = case['version'] + 1
+
+        conn.execute(
+            """
+            UPDATE cases
+            SET profile_json=?, consent_withdrawn_at=?,
+                consent_withdrawn_by=?, version=?, updated_at=?
+            WHERE id=?
+            """,
+            (
+                profile.model_dump_json(),
+                timestamp,
+                identity['id'],
+                new_version,
+                timestamp,
+                case_id,
+            ),
+        )
+
+        event(
+            conn,
+            case_id,
+            'consent_withdrawn',
+            {'from_version': case['version'], 'to_version': new_version},
+        )
+        security_event(conn, 'consent_withdrawn', identity['id'], case_id)
+
+        return {
+            'case_id': case_id,
+            'version': new_version,
+            'consent_withdrawn_at': timestamp,
+            'consent_withdrawn_by': identity['id'],
+        }
+
 
 @router.post('/cases/{case_id}/assessments', status_code=201)
 def run_assessment(case_id: str, identity=Depends(require_identity)):

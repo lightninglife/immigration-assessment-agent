@@ -136,6 +136,7 @@ def add_case(fake, tenant, profile, fsw, owner="admin-a"):
         profile,
         fsw,
         owner,
+        None,
     )
 
 
