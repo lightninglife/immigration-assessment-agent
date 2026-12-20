@@ -1188,3 +1188,42 @@ event after each successful administrator retention-preview calculation.
 
 This remains a local authenticated prototype using fictional test data,
 not a production-ready immigration case-management service.
+
+### Sprint 21K — Retention security and readiness review
+
+Sprint 21K validates the existing SQLite retention functionality through
+cross-feature integration tests using fictional applicant records.
+
+Verified behaviors:
+
+- The offline retention report and authenticated API preview identify
+  equivalent candidates when comparing the same single-tenant database
+  with the same retention threshold and reference timestamp.
+- The offline report is database-wide and intended for trusted local
+  operators; the authenticated API preview is restricted to the
+  administrator's tenant.
+- Retention previews do not modify or delete applicant cases.
+- Successful previews produce minimal access-audit events, distinct
+  from explicit case-deletion audit events.
+- Case deletion requires administrator authorization and explicit
+  `confirm=DELETE`.
+- Invalid case timestamps prevent successful previews without
+  creating successful-preview audit events.
+- If case-deletion auditing fails, the deletion transaction rolls back
+  and the case remains available.
+
+Remaining production-readiness gaps:
+
+- No automated retention enforcement or scheduled case deletion.
+- No backup-retention cleanup or comprehensive data-erasure workflow.
+- No PostgreSQL retention-preview/deletion implementation.
+- No demonstrated production-grade audit-log immutability or external
+  audit storage.
+- No complete privacy, security, compliance, disaster-recovery, or
+  operational acceptance assessment.
+- No validated professional pilot with real applicant data.
+
+Readiness decision: suitable for continued local development and
+fictional-data pilot preparation only. Do not process real applicant
+information until the outstanding security, privacy, operational, and
+professional requirements have been assessed and addressed.
