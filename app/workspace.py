@@ -145,6 +145,47 @@ def list_cases(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0
         rows = conn.execute("SELECT id, applicant_id, version, created_at, updated_at FROM cases WHERE tenant_id=? AND (? = 'admin' OR owner_id=? OR EXISTS (SELECT 1 FROM case_grants g WHERE g.case_id=cases.id AND g.user_id=?)) ORDER BY created_at DESC, id LIMIT ? OFFSET ?", (identity.get('tenant_id', __import__('app.security',fromlist=['DEFAULT_TENANT']).DEFAULT_TENANT),identity['role'],identity['id'],identity['id'],limit,offset)).fetchall()
         return {'items':[dict(r) for r in rows], 'limit':limit, 'offset':offset}
 
+
+@router.delete('/cases/{case_id}')
+def delete_case(
+    case_id: str,
+    confirm: str = Query(...),
+    identity=Depends(require_identity),
+):
+    require_role(identity, 'admin')
+    if confirm != 'DELETE':
+        raise HTTPException(422, 'Explicit confirm=DELETE required')
+
+    with connection() as conn:
+        # Serialize concurrent writers before validating the case.
+        conn.execute('BEGIN IMMEDIATE')
+        get_case_row(conn, case_id, identity)
+
+        # Remove case-dependent records before deleting the parent.
+        for table in (
+            'assessments',
+            'evidence',
+            'documents',
+            'events',
+            'case_grants',
+        ):
+            conn.execute(
+                f'DELETE FROM {table} WHERE case_id=?',
+                (case_id,),
+            )
+
+        conn.execute(
+            'DELETE FROM cases WHERE id=? AND tenant_id=?',
+            (case_id, identity['tenant_id']),
+        )
+
+        # Store only the case identifier and actor, never applicant content.
+        # Audit failure rolls back the entire deletion transaction.
+        security_event(conn, 'case_deleted', identity['id'], case_id)
+
+    return {'status': 'deleted', 'case_id': case_id}
+
+
 @router.get('/cases/{case_id}')
 def read_case(case_id: str, identity=Depends(require_identity)):
     with connection() as conn:
