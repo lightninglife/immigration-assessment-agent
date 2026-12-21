@@ -2067,3 +2067,27 @@ resource-accounting assumptions, concurrency behavior, and limitations.
 
 This remains a fictional-data laboratory prototype, not integrated
 with FastAPI routes and not production-ready.
+
+### Sprint 22Z — Connection budget observability
+
+Sprint 22Z completes the Sprint 22 connection-management
+stabilization work.
+
+The tenant connection manager now provides a thread-safe,
+read-only `capacity_snapshot()` API for manager-local
+connection reservations and lifecycle diagnostics.
+
+Snapshots account for registered, retired, closing,
+shutdown-in-progress, and failed-close pools, alongside
+active and uncertain credential-validation connections.
+
+Diagnostics contain no tenant credentials or identifiers.
+
+Validation: 10 new tests; full suite 485 passed,
+9 dependency warnings.
+
+See `docs/sprint22z_connection_budget_observability.md`.
+
+This remains a fictional-data laboratory prototype.
+FastAPI integration and production readiness are outside
+the scope of Sprint 22.

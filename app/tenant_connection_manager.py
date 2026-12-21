@@ -47,11 +47,54 @@ class TenantConnectionManager:
         self._rotating_tenants = set()
         self._rotation_committing = set()
         self._closing_pools = set()
+        self._shutdown_pools = set()
         self._closed_pools = set()
         self._failed_pool_closures = {}
         self._closed = False
         self._condition = Condition(RLock())
         self._closing = False
+
+    def capacity_snapshot(self):
+        """Return a credential-free, manager-local capacity snapshot."""
+        with self._condition:
+            occupied = set(self._pools.values())
+            occupied.update(self._retired)
+            occupied.update(self._closing_pools)
+            occupied.update(self._shutdown_pools)
+            occupied.update(self._failed_pool_closures)
+
+            pool_count = len(occupied)
+            reserved_pool_connections = pool_count * self._max_size
+
+            reserved_connections = (
+                reserved_pool_connections
+                + self._validation_connections
+                + self._uncertain_validation_connections
+            )
+
+            available_connections = (
+                None
+                if self._max_connections is None
+                else max(
+                    0,
+                    self._max_connections - reserved_connections,
+                )
+            )
+
+            return {
+                "max_connections": self._max_connections,
+                "max_tenant_pools": self._max_tenant_pools,
+                "pool_count": pool_count,
+                "reserved_pool_connections": reserved_pool_connections,
+                "active_validations": self._validation_connections,
+                "uncertain_validation_connections": (
+                    self._uncertain_validation_connections
+                ),
+                "reserved_connections": reserved_connections,
+                "available_connections": available_connections,
+                "closing": self._closing,
+                "closed": self._closed,
+            }
 
     def _pool_locked(self, tenant_id):
         if self._closing:
@@ -72,6 +115,7 @@ class TenantConnectionManager:
             occupied = set(self._pools.values())
             occupied.update(self._retired)
             occupied.update(self._closing_pools)
+            occupied.update(self._shutdown_pools)
             occupied.update(self._failed_pool_closures)
 
             if (
@@ -212,6 +256,7 @@ class TenantConnectionManager:
             occupied = set(self._pools.values())
             occupied.update(self._retired)
             occupied.update(self._closing_pools)
+            occupied.update(self._shutdown_pools)
             occupied.update(self._failed_pool_closures)
 
             reserved = (
@@ -404,6 +449,7 @@ class TenantConnectionManager:
             pools = list(dict.fromkeys(
                 [*self._pools.values(), *self._retired]
             ))
+            self._shutdown_pools.update(pools)
             self._pools.clear()
 
         errors = []
@@ -414,6 +460,9 @@ class TenantConnectionManager:
                     pool.close()
                 except Exception as exc:
                     errors.append(exc)
+                    with self._condition:
+                        self._failed_pool_closures.setdefault(pool, exc)
+                        self._condition.notify_all()
                 else:
                     with self._condition:
                         if pool in self._failed_pool_closures:
@@ -425,6 +474,7 @@ class TenantConnectionManager:
                             )
                             continue
 
+                        self._shutdown_pools.discard(pool)
                         self._retired.discard(pool)
                         self._retired_pool_tenants.pop(pool, None)
                         self._closed_pools.discard(pool)
