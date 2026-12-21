@@ -2023,3 +2023,24 @@ laboratory components.
 Documentation maintenance: future implementation sprints should
 update the README with verified changes, test results, limitations,
 and links to detailed technical documentation.
+
+### Sprint 22X — Global tenant pool admission budget
+
+Sprint 22X adds an optional `max_tenant_pools` limit to the isolated
+tenant-authenticated PostgreSQL connection manager.
+
+Admission accounting includes registered, retired, closing, and
+failed-closure pools. Concurrent tenant admission is serialized,
+and unresolved cleanup does not silently release capacity.
+
+Eight new deterministic regression tests were added.
+
+Validation: **463 passed, 9 dependency warnings**.
+
+Important limitation: this controls the number of tenant pool
+objects, not the total number of physical PostgreSQL connections.
+Fair admission, automatic eviction, verified cleanup recovery,
+and production integration remain outside this sprint.
+
+Technical details:
+`docs/sprint22x_global_pool_budget.md`

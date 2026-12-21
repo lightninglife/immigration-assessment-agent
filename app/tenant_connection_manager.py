@@ -12,9 +12,13 @@ from psycopg_pool import ConnectionPool
 
 
 class TenantConnectionManager:
-    def __init__(self, credentials, *, max_size=2):
+    def __init__(
+        self, credentials, *, max_size=2, max_tenant_pools=None
+    ):
         if max_size < 1:
             raise ValueError("max_size must be positive")
+        if max_tenant_pools is not None and max_tenant_pools < 1:
+            raise ValueError("max_tenant_pools must be positive")
 
         self._credentials = {
             str(UUID(tenant_id)): dict(config)
@@ -24,6 +28,7 @@ class TenantConnectionManager:
             tenant_id: 0 for tenant_id in self._credentials
         }
         self._max_size = max_size
+        self._max_tenant_pools = max_tenant_pools
         self._pools = {}
         self._active = {}
         self._retired = set()
@@ -54,6 +59,17 @@ class TenantConnectionManager:
                 raise RuntimeError("Connection manager is closing")
 
         if tenant_id not in self._pools:
+            if self._max_tenant_pools is not None:
+                occupied = set(self._pools.values())
+                occupied.update(self._retired)
+                occupied.update(self._closing_pools)
+                occupied.update(self._failed_pool_closures)
+
+                if len(occupied) >= self._max_tenant_pools:
+                    raise RuntimeError(
+                        "Global tenant pool capacity exhausted"
+                    )
+
             config = self._credentials[tenant_id]
             self._pools[tenant_id] = ConnectionPool(
                 conninfo="",
