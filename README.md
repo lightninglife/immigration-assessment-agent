@@ -2044,3 +2044,26 @@ and production integration remain outside this sprint.
 
 Technical details:
 `docs/sprint22x_global_pool_budget.md`
+
+### Sprint 22Y — Conservative PostgreSQL connection budget
+
+Sprint 22Y adds an optional `max_connections` reservation budget
+to the tenant-authenticated PostgreSQL connection manager.
+
+Each tenant pool reserves its configured maximum connection capacity.
+Standalone credential-validation connections reserve additional slots.
+
+Admission checks are synchronized under the manager's condition lock.
+Uncertain connection cleanup retains capacity and produces shutdown
+diagnostics without indefinitely blocking shutdown.
+
+The implementation preserves previous tenant-pool shutdown error
+messages for backward compatibility.
+
+Validation: 12 new tests; full suite 475 passed, 9 warnings.
+
+See `docs/sprint22y_physical_connection_budget.md` for architecture,
+resource-accounting assumptions, concurrency behavior, and limitations.
+
+This remains a fictional-data laboratory prototype, not integrated
+with FastAPI routes and not production-ready.
