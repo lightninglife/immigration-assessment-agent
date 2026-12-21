@@ -1623,7 +1623,7 @@ The new enforcement tests exercise the SQLite workspace API. Live
 PostgreSQL pilot validation, concurrency testing, and a comprehensive
 privacy/security review remain necessary before production deployment.
 
-## Sprint 22J — Consent concurrency hardening
+### Sprint 22J — Consent concurrency hardening
 
 Sprint 22J strengthens SQLite consent-withdrawal enforcement for
 professional pilot workflows.
@@ -1830,3 +1830,196 @@ Security limitations:
   tests do not eliminate that database-level trust limitation.
 - Production deployment still requires appropriate credential isolation,
   transport security, auditing, and operational security controls.
+
+### Sprint 22P — PostgreSQL tenant context trust boundary
+
+Sprint 22P investigates the security boundary between authenticated
+FastAPI sessions and PostgreSQL row-level security.
+
+Verified behavior:
+
+- The restricted PostgreSQL application login can modify `app.tenant_id`.
+- Transaction-local tenant context clears after connection reuse.
+- Authenticated HTTP tenant isolation does not independently prevent
+  tenant impersonation through arbitrary SQL execution using the
+  restricted application database connection.
+
+Security limitation: the existing shared-login `tenant_app` architecture
+does not independently authenticate tenant identity at the database
+level. The tested HTTP endpoints remain separately protected by
+server-side authentication.
+
+See `docs/sprint22p_tenant_context_security.md`.
+
+### Sprint 22Q — Database-enforced tenant identity prototype
+
+Sprint 22Q introduces an isolated `tenant_identity_lab` schema using
+PostgreSQL-authenticated login identity instead of a mutable tenant
+session setting.
+
+Implemented and tested:
+
+- Protected database-login-to-tenant mapping.
+- Tenant resolution using `session_user`.
+- A least-privilege `SECURITY DEFINER` identity function.
+- `ENABLE` and `FORCE ROW LEVEL SECURITY`.
+- Cross-tenant read and write restrictions.
+- Rejection of unauthorized role switching and tenant mapping access.
+- Identity preservation across physical connection reuse.
+
+Validation at this milestone:
+
+- 16 opt-in live security tests passed.
+- 414 full regression tests passed, with 9 warnings.
+
+The prototype does not modify the existing `tenant_app` schema or
+resolve its shared-login vulnerability. It also does not establish
+independently authenticated individual audit actor identity.
+
+See `docs/sprint22q_database_identity_hardening.md`.
+
+### Sprint 22R — Trusted tenant identity architecture
+
+Sprint 22R documents the threat model and evaluates three candidate
+architectures:
+
+- Per-tenant PostgreSQL-authenticated identities.
+- Shared database login with verified authorization assertions.
+- Dedicated trusted database access service.
+
+Per-tenant database identities are the preliminary preferred baseline,
+based on Sprint 22Q's laboratory results.
+
+Status: architecture proposal only. No production architecture has
+been approved or integrated.
+
+Remaining requirements include trustworthy actor attribution,
+credential lifecycle management, connection limits, privilege review,
+and adversarial integration testing.
+
+See `docs/sprint22r_trusted_tenant_architecture.md`.
+
+### Sprint 22S — Tenant-authenticated connection manager
+
+Sprint 22S introduces the isolated `TenantConnectionManager` prototype.
+
+Capabilities include:
+
+- Lazy, tenant-specific PostgreSQL connection pools.
+- Tenant-specific authenticated database logins.
+- Unknown-tenant and credential-mismatch rejection.
+- Verification of `session_user` and database-resolved tenant UUID.
+- Pool retirement after failed identity verification.
+- Explicit connection-pool shutdown.
+
+Seven opt-in live PostgreSQL integration tests passed.
+
+This manager is not integrated into existing FastAPI routes and does
+not migrate the existing `tenant_app` RLS policies.
+
+See `docs/sprint22s_tenant_connection_manager.md`.
+
+### Sprint 22T — Concurrent tenant pool lifecycle
+
+Sprint 22T hardens the connection manager's concurrency behavior.
+
+Implemented protections include:
+
+- Synchronized lazy pool creation.
+- Active transaction tracking.
+- Shutdown coordination across concurrent callers.
+- Deferred pool retirement until active use completes.
+- Wake-up of shutdown waiters after closure errors.
+- Attempted closure of all registered pools despite individual errors.
+- Aggregated pool closure errors using `ExceptionGroup`.
+
+Validation at this milestone:
+
+- 7 deterministic concurrency tests passed.
+- 7 Sprint 22S live PostgreSQL integration tests passed.
+- 428 full regression tests passed, with 9 warnings.
+
+Remaining limitations include the absence of a global connection
+budget, production FastAPI integration, and trustworthy individual
+actor attribution.
+
+See `docs/sprint22t_pool_concurrency.md`.
+
+### Sprint 22U — Tenant credential rotation and validation
+
+Sprint 22U extends the laboratory connection manager with credential
+rotation and validation safeguards.
+
+The implementation and regression tests address credential consistency,
+connection-pool lifecycle behavior, and failure handling during
+credential changes.
+
+A failed pool closure must not be treated as a successful credential
+rotation. Existing credentials must remain usable where the tested
+failure-recovery contract requires it.
+
+Primary regression files:
+
+- `tests/test_sprint22u_credential_rotation.py`
+- `tests/test_sprint22u_credential_validation_live.py`
+
+These safeguards do not constitute a production credential management
+system. Secure provisioning, secret storage, revocation, and operational
+recovery require additional design and verification.
+
+### Sprint 22V — Connection pool closure lifecycle hardening
+
+Sprint 22V strengthens cleanup failure handling in the laboratory
+tenant connection manager.
+
+Implemented protections include:
+
+- Retaining tenant retirement barriers after failed identity-mismatch
+  pool closure.
+- Tracking unresolved pool closure failures.
+- Retaining failed pools for shutdown diagnostics.
+- Reporting cleanup uncertainty rather than treating a successful
+  retry or no-op as proof of complete cleanup.
+- Preserving the tested credential-rotation replacement-pool behavior.
+- Reporting repeated shutdown closure failures.
+
+Six new lifecycle regression tests were introduced in
+`tests/test_sprint22v_connection_lifecycle.py`.
+
+Validation: **455 passed, 9 dependency warnings** in the complete
+regression suite, with staged whitespace checks passing.
+
+Important limitation: the implementation cannot independently prove
+that PostgreSQL connection resources were fully released after a
+partial pool closure failure. Unresolved cleanup remains a diagnostic
+and operational recovery concern.
+
+### Current development status — After Sprint 22V
+
+The Canadian Immigration Assessment Agent remains a fictional-data
+laboratory prototype intended to support future professional pilot
+validation.
+
+The current implementation includes professional intake and review
+workflows, consent safeguards, PostgreSQL isolation experiments,
+and an isolated tenant-authenticated connection manager.
+
+**Not production-ready:**
+
+- The existing FastAPI `tenant_app` PostgreSQL path still relies on
+  mutable tenant context under its shared database login.
+- The database-authenticated tenant connection manager is not
+  integrated into the existing production-facing API paths.
+- Independently trustworthy individual audit actor identity remains
+  unresolved.
+- Production credential provisioning, rotation, revocation, and
+  recovery procedures are incomplete.
+- Global database connection limits, cleanup verification, security
+  review, and operational readiness require further work.
+
+Do not process real applicant information using these unapproved
+laboratory components.
+
+Documentation maintenance: future implementation sprints should
+update the README with verified changes, test results, limitations,
+and links to detailed technical documentation.
