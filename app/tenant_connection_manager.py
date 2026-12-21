@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from threading import Condition, RLock
 from uuid import UUID
 
+import psycopg
 from psycopg_pool import ConnectionPool
 
 
@@ -19,12 +20,19 @@ class TenantConnectionManager:
             str(UUID(tenant_id)): dict(config)
             for tenant_id, config in credentials.items()
         }
+        self._generations = {
+            tenant_id: 0 for tenant_id in self._credentials
+        }
         self._max_size = max_size
         self._pools = {}
         self._active = {}
         self._retired = set()
+        self._retired_pool_tenants = {}
         self._retiring_tenants = set()
+        self._rotating_tenants = set()
+        self._rotation_committing = set()
         self._closing_pools = set()
+        self._closed_pools = set()
         self._closed = False
         self._condition = Condition(RLock())
         self._closing = False
@@ -36,7 +44,10 @@ class TenantConnectionManager:
         if tenant_id not in self._credentials:
             raise PermissionError("Unknown tenant")
 
-        while tenant_id in self._retiring_tenants:
+        while (
+            tenant_id in self._retiring_tenants
+            or tenant_id in self._rotation_committing
+        ):
             self._condition.wait()
             if self._closing:
                 raise RuntimeError("Connection manager is closing")
@@ -71,6 +82,7 @@ class TenantConnectionManager:
 
         with self._condition:
             pool = self._pool_locked(expected_tenant)
+            expected_login = self._credentials[expected_tenant]["user"]
             self._active[pool] = self._active.get(pool, 0) + 1
 
         identity_mismatch = False
@@ -82,10 +94,6 @@ class TenantConnectionManager:
                         "SELECT session_user, "
                         "tenant_identity_lab.current_tenant_id()"
                     ).fetchone()
-
-                    expected_login = self._credentials[
-                        expected_tenant
-                    ]["user"]
 
                     if (
                         identity is None
@@ -104,6 +112,7 @@ class TenantConnectionManager:
             with self._condition:
                 if identity_mismatch:
                     self._retired.add(pool)
+                    self._retired_pool_tenants[pool] = expected_tenant
                     self._retiring_tenants.add(expected_tenant)
                     if self._pools.get(expected_tenant) is pool:
                         del self._pools[expected_tenant]
@@ -124,9 +133,135 @@ class TenantConnectionManager:
                 finally:
                     with self._condition:
                         self._closing_pools.discard(retired_pool)
+                        if expected_tenant in self._rotating_tenants:
+                            self._closed_pools.add(retired_pool)
                         self._retired.discard(retired_pool)
-                        self._retiring_tenants.discard(expected_tenant)
+                        self._retired_pool_tenants.pop(retired_pool, None)
+                        if expected_tenant not in self._retired_pool_tenants.values():
+                            self._retiring_tenants.discard(expected_tenant)
                         self._condition.notify_all()
+
+    def credential_generation(self, tenant_id):
+        tenant_id = str(UUID(tenant_id))
+        with self._condition:
+            if tenant_id not in self._generations:
+                raise PermissionError("Unknown tenant")
+            return self._generations[tenant_id]
+
+    def _validate_credentials(self, tenant_id, config):
+        """Authenticate replacement credentials before pool retirement."""
+        with psycopg.connect(
+            host=config["host"],
+            port=config["port"],
+            dbname=config["dbname"],
+            user=config["user"],
+            password=config["password"],
+            connect_timeout=5,
+        ) as conn:
+            identity = conn.execute(
+                "SELECT session_user, "
+                "tenant_identity_lab.current_tenant_id()"
+            ).fetchone()
+
+            if (
+                identity is None
+                or identity[0] != config["user"]
+                or str(identity[1]) != tenant_id
+            ):
+                raise PermissionError(
+                    "Database tenant identity verification failed"
+                )
+
+    def rotate_credentials(
+        self,
+        tenant_id,
+        new_config,
+        *,
+        expected_generation=None,
+        validate=False,
+    ):
+        tenant_id = str(UUID(tenant_id))
+        config = dict(new_config)
+        required = ("host", "port", "dbname", "user", "password")
+
+        if any(not config.get(key) for key in required):
+            raise ValueError("Incomplete tenant credential configuration")
+
+        with self._condition:
+            if self._closing:
+                raise RuntimeError("Connection manager is closing")
+            if tenant_id not in self._credentials:
+                raise PermissionError("Unknown tenant")
+
+            while (
+                tenant_id in self._retiring_tenants
+                or tenant_id in self._rotating_tenants
+            ):
+                self._condition.wait()
+                if self._closing:
+                    raise RuntimeError("Connection manager is closing")
+
+            if (
+                expected_generation is not None
+                and self._generations[tenant_id] != expected_generation
+            ):
+                raise RuntimeError("Credential generation conflict")
+
+            self._rotating_tenants.add(tenant_id)
+
+        try:
+            # Preflight: existing transactions remain operational.
+            if validate:
+                self._validate_credentials(tenant_id, config)
+
+            with self._condition:
+                if self._closing:
+                    raise RuntimeError("Connection manager is closing")
+
+                # Commit phase: independently block new checkouts.
+                self._rotation_committing.add(tenant_id)
+                pool = self._pools.pop(tenant_id, None)
+
+            if pool is not None:
+                with self._condition:
+                    while self._active.get(pool, 0):
+                        self._condition.wait()
+
+                    while (
+                        pool in self._retired
+                        or pool in self._closing_pools
+                    ):
+                        self._condition.wait()
+
+                    already_closed = pool in self._closed_pools
+
+                    if not already_closed:
+                        # Claim closure ownership before releasing the lock.
+                        self._closing_pools.add(pool)
+
+                if not already_closed:
+                    try:
+                        pool.close()
+                    finally:
+                        with self._condition:
+                            self._closing_pools.discard(pool)
+                            self._closed_pools.add(pool)
+                            self._condition.notify_all()
+
+            with self._condition:
+                if self._closing:
+                    raise RuntimeError("Connection manager is closing")
+
+                self._credentials[tenant_id] = config
+                self._generations[tenant_id] += 1
+
+        finally:
+            with self._condition:
+                if "pool" in locals() and pool is not None:
+                    self._closed_pools.discard(pool)
+                self._rotation_committing.discard(tenant_id)
+                self._rotating_tenants.discard(tenant_id)
+                self._condition.notify_all()
 
     def close(self):
         with self._condition:
@@ -137,7 +272,11 @@ class TenantConnectionManager:
 
             self._closing = True
 
-            while self._active or self._closing_pools:
+            while (
+                self._active
+                or self._closing_pools
+                or self._rotating_tenants
+            ):
                 self._condition.wait()
 
             pools = list(self._pools.values())
