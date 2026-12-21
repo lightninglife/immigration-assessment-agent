@@ -311,7 +311,11 @@ def test_failed_pool_closure_preserves_credentials():
         replacement_pool = manager._pool(TENANT)
         assert replacement_pool is not old_pool
 
-    manager.close()
+    with pytest.raises(
+        ExceptionGroup,
+        match="One or more tenant pools failed to close",
+    ):
+        manager.close()
 
 
 def test_shutdown_waits_for_rotation_pool_closure():

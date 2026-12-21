@@ -33,6 +33,7 @@ class TenantConnectionManager:
         self._rotation_committing = set()
         self._closing_pools = set()
         self._closed_pools = set()
+        self._failed_pool_closures = {}
         self._closed = False
         self._condition = Condition(RLock())
         self._closing = False
@@ -128,17 +129,31 @@ class TenantConnectionManager:
                 self._condition.notify_all()
 
             for retired_pool in pools_to_close:
+                closed_successfully = False
                 try:
                     retired_pool.close()
+                    closed_successfully = True
+                except Exception as exc:
+                    with self._condition:
+                        self._failed_pool_closures[retired_pool] = exc
+                    raise
                 finally:
                     with self._condition:
                         self._closing_pools.discard(retired_pool)
-                        if expected_tenant in self._rotating_tenants:
-                            self._closed_pools.add(retired_pool)
-                        self._retired.discard(retired_pool)
-                        self._retired_pool_tenants.pop(retired_pool, None)
-                        if expected_tenant not in self._retired_pool_tenants.values():
-                            self._retiring_tenants.discard(expected_tenant)
+
+                        if closed_successfully:
+                            if expected_tenant in self._rotating_tenants:
+                                self._closed_pools.add(retired_pool)
+
+                            self._retired.discard(retired_pool)
+                            self._retired_pool_tenants.pop(retired_pool, None)
+
+                            if (
+                                expected_tenant
+                                not in self._retired_pool_tenants.values()
+                            ):
+                                self._retiring_tenants.discard(expected_tenant)
+
                         self._condition.notify_all()
 
     def credential_generation(self, tenant_id):
@@ -240,12 +255,23 @@ class TenantConnectionManager:
                         self._closing_pools.add(pool)
 
                 if not already_closed:
+                    closed_successfully = False
                     try:
                         pool.close()
+                        closed_successfully = True
+                    except Exception as exc:
+                        with self._condition:
+                            self._failed_pool_closures[pool] = exc
+                            self._retired.add(pool)
+                            self._retired_pool_tenants[pool] = tenant_id
+                            # The failed pool is quarantined, but rotation
+                            # failure alone does not block replacement pools.
+                        raise
                     finally:
                         with self._condition:
                             self._closing_pools.discard(pool)
-                            self._closed_pools.add(pool)
+                            if closed_successfully:
+                                self._closed_pools.add(pool)
                             self._condition.notify_all()
 
             with self._condition:
@@ -279,7 +305,9 @@ class TenantConnectionManager:
             ):
                 self._condition.wait()
 
-            pools = list(self._pools.values())
+            pools = list(dict.fromkeys(
+                [*self._pools.values(), *self._retired]
+            ))
             self._pools.clear()
 
         errors = []
@@ -290,6 +318,28 @@ class TenantConnectionManager:
                     pool.close()
                 except Exception as exc:
                     errors.append(exc)
+                else:
+                    with self._condition:
+                        if pool in self._failed_pool_closures:
+                            errors.append(
+                                RuntimeError(
+                                    "Pool closure previously failed; "
+                                    "cleanup completion is unverified"
+                                )
+                            )
+                            continue
+
+                        self._retired.discard(pool)
+                        self._retired_pool_tenants.pop(pool, None)
+                        self._closed_pools.discard(pool)
+
+                        self._retiring_tenants = {
+                            tenant
+                            for tenant in self._retiring_tenants
+                            if tenant in self._retired_pool_tenants.values()
+                        }
+
+                        self._condition.notify_all()
         finally:
             with self._condition:
                 self._closed = True
