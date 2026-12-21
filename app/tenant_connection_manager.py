@@ -13,12 +13,19 @@ from psycopg_pool import ConnectionPool
 
 class TenantConnectionManager:
     def __init__(
-        self, credentials, *, max_size=2, max_tenant_pools=None
+        self,
+        credentials,
+        *,
+        max_size=2,
+        max_tenant_pools=None,
+        max_connections=None,
     ):
         if max_size < 1:
             raise ValueError("max_size must be positive")
         if max_tenant_pools is not None and max_tenant_pools < 1:
             raise ValueError("max_tenant_pools must be positive")
+        if max_connections is not None and max_connections < 1:
+            raise ValueError("max_connections must be positive")
 
         self._credentials = {
             str(UUID(tenant_id)): dict(config)
@@ -29,6 +36,9 @@ class TenantConnectionManager:
         }
         self._max_size = max_size
         self._max_tenant_pools = max_tenant_pools
+        self._max_connections = max_connections
+        self._validation_connections = 0
+        self._uncertain_validation_connections = 0
         self._pools = {}
         self._active = {}
         self._retired = set()
@@ -59,16 +69,30 @@ class TenantConnectionManager:
                 raise RuntimeError("Connection manager is closing")
 
         if tenant_id not in self._pools:
-            if self._max_tenant_pools is not None:
-                occupied = set(self._pools.values())
-                occupied.update(self._retired)
-                occupied.update(self._closing_pools)
-                occupied.update(self._failed_pool_closures)
+            occupied = set(self._pools.values())
+            occupied.update(self._retired)
+            occupied.update(self._closing_pools)
+            occupied.update(self._failed_pool_closures)
 
-                if len(occupied) >= self._max_tenant_pools:
-                    raise RuntimeError(
-                        "Global tenant pool capacity exhausted"
-                    )
+            if (
+                self._max_tenant_pools is not None
+                and len(occupied) >= self._max_tenant_pools
+            ):
+                raise RuntimeError(
+                    "Global tenant pool capacity exhausted"
+                )
+
+            if (
+                self._max_connections is not None
+                and (
+                    (len(occupied) + 1) * self._max_size
+                    + self._validation_connections
+                    + self._uncertain_validation_connections
+                ) > self._max_connections
+            ):
+                raise RuntimeError(
+                    "Global connection capacity exhausted"
+                )
 
             config = self._credentials[tenant_id]
             self._pools[tenant_id] = ConnectionPool(
@@ -180,28 +204,83 @@ class TenantConnectionManager:
             return self._generations[tenant_id]
 
     def _validate_credentials(self, tenant_id, config):
-        """Authenticate replacement credentials before pool retirement."""
-        with psycopg.connect(
-            host=config["host"],
-            port=config["port"],
-            dbname=config["dbname"],
-            user=config["user"],
-            password=config["password"],
-            connect_timeout=5,
-        ) as conn:
-            identity = conn.execute(
-                "SELECT session_user, "
-                "tenant_identity_lab.current_tenant_id()"
-            ).fetchone()
+        """Validate credentials with a reserved connection slot."""
+        with self._condition:
+            if self._closing:
+                raise RuntimeError("Connection manager is closing")
+
+            occupied = set(self._pools.values())
+            occupied.update(self._retired)
+            occupied.update(self._closing_pools)
+            occupied.update(self._failed_pool_closures)
+
+            reserved = (
+                len(occupied) * self._max_size
+                + self._validation_connections
+                + self._uncertain_validation_connections
+            )
 
             if (
-                identity is None
-                or identity[0] != config["user"]
-                or str(identity[1]) != tenant_id
+                self._max_connections is not None
+                and reserved + 1 > self._max_connections
             ):
-                raise PermissionError(
-                    "Database tenant identity verification failed"
+                raise RuntimeError(
+                    "Global connection capacity exhausted"
                 )
+
+            self._validation_connections += 1
+
+        conn = None
+        release_reservation = False
+        close_attempted = False
+        close_succeeded = False
+
+        try:
+            conn = psycopg.connect(
+                host=config["host"],
+                port=config["port"],
+                dbname=config["dbname"],
+                user=config["user"],
+                password=config["password"],
+                connect_timeout=5,
+            )
+
+            try:
+                with conn:
+                    identity = conn.execute(
+                        "SELECT session_user, "
+                        "tenant_identity_lab.current_tenant_id()"
+                    ).fetchone()
+
+                    if (
+                        identity is None
+                        or identity[0] != config["user"]
+                        or str(identity[1]) != tenant_id
+                    ):
+                        raise PermissionError(
+                            "Database tenant identity verification failed"
+                        )
+            finally:
+                close_attempted = True
+                conn.close()
+                close_succeeded = True
+
+            release_reservation = True
+
+        except BaseException:
+            if conn is None:
+                # No connection object was returned.
+                release_reservation = True
+            elif close_attempted and close_succeeded:
+                release_reservation = True
+            raise
+
+        finally:
+            with self._condition:
+                self._validation_connections -= 1
+                if not release_reservation:
+                    self._uncertain_validation_connections += 1
+                self._condition.notify_all()
 
     def rotate_credentials(
         self,
@@ -318,6 +397,7 @@ class TenantConnectionManager:
                 self._active
                 or self._closing_pools
                 or self._rotating_tenants
+                or self._validation_connections
             ):
                 self._condition.wait()
 
@@ -361,8 +441,23 @@ class TenantConnectionManager:
                 self._closed = True
                 self._condition.notify_all()
 
-        if errors:
-            raise ExceptionGroup(
-                "One or more tenant pools failed to close",
-                errors,
+        with self._condition:
+            uncertain_validation_cleanup = bool(
+                self._uncertain_validation_connections
             )
+
+            if uncertain_validation_cleanup:
+                errors.append(
+                    RuntimeError(
+                        "Credential validation connection cleanup "
+                        "is unverified"
+                    )
+                )
+
+        if errors:
+            message = (
+                "One or more database connections failed cleanup"
+                if uncertain_validation_cleanup
+                else "One or more tenant pools failed to close"
+            )
+            raise ExceptionGroup(message, errors)
