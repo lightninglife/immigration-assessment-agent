@@ -2220,3 +2220,35 @@ loading protections and adds concurrent lifecycle regression tests.
 - PostgreSQL manager-backed case listing remains explicitly opt-in.
 
 **Status:** Implementation verified locally; PR pending.
+
+### Sprint 23E — PostgreSQL manager shutdown recovery verification
+
+Sprint 23E strengthens the opt-in PostgreSQL tenant connection
+manager's fail-closed shutdown behavior.
+
+- A successful shutdown remains idempotent.
+- A failed pool shutdown retains persistent manager-level failure state.
+- Subsequent shutdown callers receive a failure instead of silently
+  interpreting incomplete cleanup as success.
+- Concurrent shutdown callers observe the completed shutdown state
+  and its failure status together.
+- An interruption during the pool-cleanup loop propagates while
+  retaining failed-shutdown state.
+- The provider retains its manager reference after cleanup failure
+  and refuses further manager reuse.
+- Uncertain pool closures remain included in connection-capacity
+  accounting.
+- Tested top-level diagnostics and capacity snapshots do not expose
+  fictional tenant credentials.
+
+Recovery after uncertain cleanup requires operator investigation
+and a controlled application restart. The manager does not
+automatically retry uncertain pool closures.
+
+Scope limitations:
+
+- These tests use fictional credentials and fake connection pools.
+- They do not establish recovery from process termination, operating
+  system crashes, or every possible interruption during shutdown.
+- The PostgreSQL manager remains an opt-in laboratory capability,
+  not a production-readiness certification.
