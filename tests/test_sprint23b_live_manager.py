@@ -97,7 +97,23 @@ def test_manager_rejects_unknown_tenant(manager):
             pass
 
 
-def test_manager_cannot_read_sensitive_case_columns(manager):
+def test_manager_case_detail_columns_are_readable(manager):
+    tenant_id = TENANTS["a"]
+
+    with manager.tenant_transaction(tenant_id) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, profile_json, fsw_json
+            FROM tenant_app.cases
+            """
+        ).fetchall()
+
+        assert len(rows) == 1
+        assert isinstance(rows[0][1], dict)
+        assert isinstance(rows[0][2], dict)
+
+
+def test_manager_cannot_read_unapproved_case_columns(manager):
     import psycopg
 
     tenant_id = TENANTS["a"]
@@ -105,5 +121,5 @@ def test_manager_cannot_read_sensitive_case_columns(manager):
     with manager.tenant_transaction(tenant_id) as conn:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute(
-                "SELECT profile_json FROM tenant_app.cases"
+                "SELECT consent_withdrawn_by FROM tenant_app.cases"
             )

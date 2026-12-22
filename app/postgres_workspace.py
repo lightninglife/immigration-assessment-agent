@@ -297,6 +297,14 @@ def _case_list_provider():
     return adapter()
 
 
+
+def _case_document_read_provider():
+    """Select manager-backed case/document reads only when enabled."""
+    if os.environ.get("IMMIGRATION_PG_MANAGER_READS_ENABLED") == "1":
+        return manager_provider()
+    return adapter()
+
+
 def _tenant(identity):
     return validated_tenant_id(identity['tenant_id'])
 
@@ -344,6 +352,39 @@ def _visible_case(conn,case_id,identity, lock=False):
         raise HTTPException(404,'Case not found')
     return row
 
+
+def _visible_case_for_read(conn, case_id, identity):
+    """Authorize a read without requiring legacy write-path columns."""
+    try:
+        case_id = str(UUID(case_id))
+    except (ValueError, TypeError):
+        raise HTTPException(404, "Case not found")
+
+    row = conn.execute(
+        """
+        SELECT id, version, created_at, updated_at,
+               profile_json, fsw_json, owner_id
+        FROM tenant_app.cases
+        WHERE id = %s
+          AND (%s = 'admin' OR owner_id = %s)
+        """,
+        (case_id, identity["role"], identity["id"]),
+    ).fetchone()
+
+    if row is None:
+        raise HTTPException(404, "Case not found")
+
+    return row
+
+
+
+def _authorized_case_for_read(conn, case_id, identity):
+    """Preserve legacy reads unless manager-backed reads are enabled."""
+    if os.environ.get("IMMIGRATION_PG_MANAGER_READS_ENABLED") == "1":
+        return _visible_case_for_read(conn, case_id, identity)
+    return _visible_case(conn, case_id, identity)
+
+
 def _require_active_postgres_consent(case):
     """Require active consent after locking and authorizing the case."""
     if case[7] is not None:
@@ -359,8 +400,8 @@ def _require_active_postgres_consent(case):
 
 @router.get('/cases/{case_id}')
 def read_case(case_id: str,identity=Depends(require_identity)):
-    with adapter().tenant_transaction(_tenant(identity)) as conn:
-        return _row_view(_visible_case(conn,case_id,identity))
+    with _case_document_read_provider().tenant_transaction(_tenant(identity)) as conn:
+        return _row_view(_authorized_case_for_read(conn,case_id,identity))
 
 @router.put('/cases/{case_id}')
 def update_case(case_id: str,body: CaseUpdate,identity=Depends(require_identity)):
@@ -657,8 +698,8 @@ def postgres_document_readiness(
 ):
     from .document_readiness import summarize_document_readiness
 
-    with adapter().tenant_transaction(_tenant(identity)) as conn:
-        case = _visible_case(conn, case_id, identity)
+    with _case_document_read_provider().tenant_transaction(_tenant(identity)) as conn:
+        case = _authorized_case_for_read(conn, case_id, identity)
         rows = conn.execute(
             'SELECT status FROM tenant_app.documents WHERE case_id = %s',
             (case[0],),
@@ -677,8 +718,8 @@ def list_postgres_documents(
     case_id: str,
     identity=Depends(require_identity),
 ):
-    with adapter().tenant_transaction(_tenant(identity)) as conn:
-        case = _visible_case(conn, case_id, identity)
+    with _case_document_read_provider().tenant_transaction(_tenant(identity)) as conn:
+        case = _authorized_case_for_read(conn, case_id, identity)
 
         rows = conn.execute(
             """

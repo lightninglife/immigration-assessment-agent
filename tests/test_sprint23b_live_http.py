@@ -9,6 +9,9 @@ from app.main import app
 from app import postgres_workspace
 from app.security import require_identity
 
+# Reuse the existing fictional PostgreSQL tenant manager fixture.
+from test_sprint23b_live_manager import manager
+
 
 TENANTS = {
     "a": "11111111-1111-4111-8111-111111111111",
@@ -17,7 +20,7 @@ TENANTS = {
 
 
 @pytest.mark.parametrize("suffix", ["a", "b"])
-def test_live_http_manager_case_list(monkeypatch, suffix):
+def test_live_http_manager_case_list(monkeypatch, suffix, manager):
     if os.environ.get("IMMIGRATION_PG_23B_LIVE_TESTS") != "1":
         pytest.skip("Live PostgreSQL tests disabled")
 
@@ -27,6 +30,12 @@ def test_live_http_manager_case_list(monkeypatch, suffix):
 
     monkeypatch.setenv(
         "IMMIGRATION_PG_MANAGER_LIST_ENABLED", "1"
+    )
+
+    monkeypatch.setattr(
+        postgres_workspace,
+        "manager_provider",
+        lambda: manager,
     )
 
     def forbidden_legacy_adapter():
@@ -71,12 +80,18 @@ def test_live_http_manager_case_list(monkeypatch, suffix):
             app.dependency_overrides[require_identity] = previous
 
 
-def test_live_http_unknown_tenant_fails_closed(monkeypatch):
+def test_live_http_unknown_tenant_fails_closed(monkeypatch, manager):
     if os.environ.get("IMMIGRATION_PG_23B_LIVE_TESTS") != "1":
         pytest.skip("Live PostgreSQL tests disabled")
 
     monkeypatch.setenv(
         "IMMIGRATION_PG_MANAGER_LIST_ENABLED", "1"
+    )
+
+    monkeypatch.setattr(
+        postgres_workspace,
+        "manager_provider",
+        lambda: manager,
     )
 
     def forbidden_legacy_adapter():
@@ -117,13 +132,19 @@ def test_live_http_unknown_tenant_fails_closed(monkeypatch):
 
 @pytest.mark.parametrize("suffix", ["a", "b"])
 def test_live_http_reviewer_cannot_list_unowned_cases(
-    monkeypatch, suffix
+    monkeypatch, suffix, manager
 ):
     if os.environ.get("IMMIGRATION_PG_23B_LIVE_TESTS") != "1":
         pytest.skip("Live PostgreSQL tests disabled")
 
     monkeypatch.setenv(
         "IMMIGRATION_PG_MANAGER_LIST_ENABLED", "1"
+    )
+
+    monkeypatch.setattr(
+        postgres_workspace,
+        "manager_provider",
+        lambda: manager,
     )
 
     def forbidden_legacy_adapter():
