@@ -645,3 +645,47 @@ def test_cross_tenant_review_transition_denied(monkeypatch):
     assert review["status"] == "in_review"
     assert review["version"] == 2
     assert fake.conn.events == {}
+
+
+def test_review_creation_never_invokes_ollama(monkeypatch):
+    """Review creation remains deterministic even when Ollama is selected."""
+    from app import ai_factory
+
+    fake = ReviewAdapter()
+    monkeypatch.setattr(workspace, "adapter", lambda: fake)
+    monkeypatch.setenv("IMMIGRATION_AI_PROVIDER", "local_ollama")
+
+    def forbidden_provider(*args, **kwargs):
+        raise AssertionError(
+            "Review creation must not invoke the configurable AI provider"
+        )
+
+    monkeypatch.setattr(
+        ai_factory, "get_ai_provider", forbidden_provider
+    )
+
+    add_case(fake, TENANT_A, {}, {})
+
+    assessment = assess_all(
+        UnifiedRequest(profile=profile())
+    )
+    assessment_id = str(uuid4())
+
+    fake.conn.assessments[(TENANT_A, assessment_id)] = (
+        CASE_ID,
+        {
+            "case_version": 2,
+            "assessment": assessment.model_dump(mode="json"),
+        },
+    )
+
+    result = workspace.create_postgres_review(
+        CASE_ID,
+        assessment_id,
+        body=CreateReviewRequest(),
+        identity=ADMIN_A,
+    )
+
+    assert result["status"] == "draft"
+    assert result["explanation"]["draft"]["provider"] == "local_mock"
+    assert len(fake.conn.reviews) == 1

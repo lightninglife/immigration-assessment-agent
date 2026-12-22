@@ -148,3 +148,29 @@ def test_explanation_rejects_unsupported_ai_provider(
 
     assert exc_info.value.status_code == 503
     assert exc_info.value.detail == "AI explanation service unavailable"
+
+
+def test_ollama_failure_returns_503(explanation_data, monkeypatch):
+    from app import ai_factory
+
+    _, assessment_id, _ = explanation_data
+
+    class FailingProvider:
+        def generate(self, payload):
+            raise RuntimeError("Fictional local model unavailable")
+
+    monkeypatch.setattr(
+        ai_factory,
+        "get_ai_provider",
+        lambda: FailingProvider(),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        workspace.explain_postgres_assessment(
+            CASE_ID,
+            assessment_id,
+            identity=ADMIN_A,
+        )
+
+    assert error.value.status_code == 503
+    assert error.value.detail == "AI explanation service unavailable"

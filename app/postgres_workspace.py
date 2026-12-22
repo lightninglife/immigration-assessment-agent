@@ -947,7 +947,13 @@ def explain_postgres_assessment(
             detail="AI explanation service unavailable",
         ) from None
 
-    draft = provider.generate(safe_payload)
+    try:
+        draft = provider.generate(safe_payload)
+    except (RuntimeError, ValidationError):
+        raise HTTPException(
+            status_code=503,
+            detail="AI explanation service unavailable",
+        ) from None
 
     return {
         'assessment_id': assessment_uuid,
@@ -972,11 +978,20 @@ def create_postgres_review(
 ):
     from .ai_explanation import prepare_explanation
     from .ai_payload import build_safe_ai_payload
-    from .ai_factory import get_ai_provider
-    from .unified import UnifiedAssessment
+    from .ai_safe_provider import LocalSafeProvider
+    from .ai_config import load_ai_config
     from pydantic import ValidationError
+    from .unified import UnifiedAssessment
 
     require_role(identity, 'admin', 'reviewer')
+
+    # Reject unsupported provider configuration without running inference.
+    try:
+        load_ai_config()
+    except (ValidationError, RuntimeError):
+        raise HTTPException(
+            503, 'AI explanation service unavailable'
+        ) from None
 
     try:
         assessment_uuid = str(UUID(assessment_id))
@@ -1015,13 +1030,9 @@ def create_postgres_review(
                 500, 'Stored assessment snapshot is invalid'
             ) from None
 
-        try:
-            provider = get_ai_provider()
-            draft = provider.generate(safe_payload)
-        except (ValidationError, RuntimeError):
-            raise HTTPException(
-                503, 'AI explanation service unavailable'
-            ) from None
+        # Keep review creation deterministic while holding the case lock.
+        # Local Ollama is permitted only for read-only explanations.
+        draft = LocalSafeProvider().generate(safe_payload)
 
         review_id = str(uuid4())
 
