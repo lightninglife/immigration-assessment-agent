@@ -305,6 +305,54 @@ def _case_document_read_provider():
     return adapter()
 
 
+def _persist_manager_assessment(conn, case, assessment_id, snapshot):
+    """Persist atomically; translate known database conflicts to HTTP 409."""
+    try:
+        conn.execute(
+            """
+            SELECT tenant_app.persist_manager_assessment(
+                %s::uuid,
+                %s::uuid,
+                %s::integer,
+                %s::jsonb,
+                %s::jsonb,
+                %s::jsonb
+            )
+            """,
+            (
+                str(case[0]),
+                assessment_id,
+                case[1],
+                json.dumps(case[4]),
+                json.dumps(case[5]),
+                json.dumps(snapshot),
+            ),
+        ).fetchone()
+    except Exception as exc:
+        message = getattr(
+            getattr(exc, "diag", None),
+            "message_primary",
+            None,
+        )
+        conflicts = {
+            "Stale case version": "Stale version: refresh case before updating",
+            "Assessment inputs are stale": "Assessment inputs changed: refresh case",
+            "Consent is not active": "Consent is not active",
+        }
+        if getattr(exc, "sqlstate", None) == "P0001" and message in conflicts:
+            raise HTTPException(409, conflicts[message]) from exc
+        raise
+
+
+def _assessment_write_provider():
+    """Manager-backed assessment writes are independently opt-in."""
+    if os.environ.get(
+        "IMMIGRATION_PG_MANAGER_ASSESSMENT_WRITES_ENABLED"
+    ) == "1":
+        return manager_provider()
+    return adapter()
+
+
 def _assessment_read_provider():
     """Select manager-backed assessment reads only when enabled."""
     if os.environ.get("IMMIGRATION_PG_MANAGER_ASSESSMENT_READS_ENABLED") == "1":
@@ -503,8 +551,19 @@ def create_postgres_assessment(
 ):
     require_role(identity, 'admin', 'reviewer')
 
-    with adapter().tenant_transaction(_tenant(identity)) as conn:
-        case = _visible_case(conn, case_id, identity, lock=True)
+    manager_writes = (
+        os.environ.get(
+            "IMMIGRATION_PG_MANAGER_ASSESSMENT_WRITES_ENABLED"
+        ) == "1"
+    )
+
+    with _assessment_write_provider().tenant_transaction(
+        _tenant(identity)
+    ) as conn:
+        if manager_writes:
+            case = _visible_case_for_read(conn, case_id, identity)
+        else:
+            case = _visible_case(conn, case_id, identity, lock=True)
 
         if identity['role'] != 'admin' and case[6] != identity['id']:
             raise HTTPException(403, 'Only case owner can modify')
@@ -549,19 +608,24 @@ def create_postgres_assessment(
             'assessment': payload,
         }
 
-        conn.execute(
-            """
-            INSERT INTO tenant_app.assessments
-                (tenant_id, id, case_id, result_json)
-            VALUES (%s, %s, %s, %s::jsonb)
-            """,
-            (
-                _tenant(identity),
-                assessment_id,
-                str(case[0]),
-                json.dumps(snapshot),
-            ),
-        )
+        if manager_writes:
+            _persist_manager_assessment(
+                conn, case, assessment_id, snapshot
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO tenant_app.assessments
+                    (tenant_id, id, case_id, result_json)
+                VALUES (%s, %s, %s, %s::jsonb)
+                """,
+                (
+                    _tenant(identity),
+                    assessment_id,
+                    str(case[0]),
+                    json.dumps(snapshot),
+                ),
+            )
 
     return {
         'id': assessment_id,

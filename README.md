@@ -2417,3 +2417,83 @@ to restore the legacy assessment-listing path.
 
 Database permissions can remain in place during application rollback.
 Any later privilege removal should use a separately reviewed migration.
+
+### Sprint 24D — Manager-backed PostgreSQL assessment writes
+
+Sprint 24D introduces independently opt-in, manager-backed persistence
+for:
+
+- `POST /v1/postgres-pilot/cases/{case_id}/assessments`
+
+#### Feature flags
+
+- `IMMIGRATION_PG_PILOT_ENABLED=1` enables PostgreSQL pilot routes.
+- `IMMIGRATION_PG_MANAGER_ASSESSMENT_WRITES_ENABLED=1` enables
+  tenant-authenticated manager connections for assessment writes.
+- `IMMIGRATION_PG_MANAGER_ASSESSMENT_READS_ENABLED=1` independently
+  enables manager-backed assessment history reads.
+
+When the assessment-write flag is disabled, the existing legacy
+adapter path remains unchanged.
+
+When enabled, manager failures do not fall back to the legacy adapter.
+
+#### Database migration
+
+Apply `postgres/017_manager_assessment_writes.sql` after migrations
+001–016 in the disposable PostgreSQL laboratory.
+
+The migration creates:
+
+- A dedicated `NOLOGIN`, `NOBYPASSRLS` function-owner role.
+- Tenant-scoped RLS policies for assessment persistence.
+- A restricted `SECURITY DEFINER` function,
+  `tenant_app.persist_manager_assessment(...)`.
+- Atomic case-version, consent, and assessment-input validation
+  before inserting an assessment.
+
+Tenant login roles do not receive direct case UPDATE privileges.
+
+#### HTTP behavior
+
+The manager-backed write path preserves existing application-level
+role and case-owner authorization.
+
+Known database conflicts return HTTP `409`:
+
+- Stale case version.
+- Stale assessment inputs.
+- Withdrawn or inactive consent.
+
+Unexpected database failures propagate without silent fallback.
+
+#### Validation
+
+Sprint 24D was validated using fictional records in the disposable
+PostgreSQL laboratory.
+
+The full regression suite completed with:
+
+- 578 passed.
+- 40 skipped.
+- 2 existing dependency warnings.
+
+Live HTTP tests cover successful persistence, tenant isolation,
+unauthorized roles, non-owner access, unknown tenants, manager
+unavailability, and simulated database-conflict translation.
+
+Database-level tests separately verified stale-version, stale-input,
+and withdrawn-consent rejection.
+
+#### Limitations
+
+This remains a laboratory implementation and is not production-approved.
+
+PostgreSQL RLS provides tenant isolation; application-level user
+authorization remains the responsibility of FastAPI.
+
+The current HTTP conflict tests simulate PostgreSQL errors rather
+than reproducing concurrent transaction races.
+
+Disabling the manager assessment-write flag restores the legacy
+assessment-write path.
