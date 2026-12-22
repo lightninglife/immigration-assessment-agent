@@ -2363,3 +2363,57 @@ disposable fictional PostgreSQL laboratory before enabling the feature.
   configuration, operational, and privacy review.
 
 Implementation: [PR #80](https://github.com/lightninglife/immigration-assessment-agent/pull/80).
+
+### Sprint 24C — Manager-backed PostgreSQL assessment history reads
+
+Sprint 24C adds opt-in manager-backed reads for:
+
+- `GET /v1/postgres-pilot/cases/{case_id}/assessments`
+
+Feature flags:
+
+- `IMMIGRATION_PG_PILOT_ENABLED=1` enables PostgreSQL pilot routes.
+- `IMMIGRATION_PG_MANAGER_ASSESSMENT_READS_ENABLED=1` enables
+  manager-backed assessment listing.
+- When disabled, the existing adapter and authorization path remain active.
+- Other PostgreSQL manager feature flags remain independent.
+
+Migration:
+
+- Apply `postgres/016_manager_assessment_reads.sql` after migrations 001–015.
+- Grants SELECT on `id`, `case_id`, and `result_json` only.
+- Uses PostgreSQL-authenticated tenant identity for assessment RLS.
+- Preserves the existing legacy application policy.
+- Enables and forces row-level security.
+
+Response compatibility:
+
+- Preserves the `items` response structure.
+- Preserves stored assessment snapshot fields and IDs.
+- Computes freshness as `current`, `stale`, or `unknown`.
+- Includes `current_case_version`.
+- Orders assessments by creation time descending, then ID descending.
+
+Security boundaries:
+
+- Applies only to assessment history listing.
+- Does not migrate assessment writes or other endpoints.
+- Enforces tenant and case visibility restrictions.
+- Does not fall back to the legacy adapter on manager failure.
+- Manager credentials cannot modify assessment records.
+- Uses fictional data in a disposable PostgreSQL laboratory.
+
+Validation:
+
+- Simulated response-parity and feature-flag tests.
+- Live PostgreSQL RLS and authorization tests.
+- Populated assessment-history integration tests.
+- Full regression: 561 passed, 40 skipped, 2 warnings.
+
+Rollback:
+
+Disable `IMMIGRATION_PG_MANAGER_ASSESSMENT_READS_ENABLED`
+to restore the legacy assessment-listing path.
+
+Database permissions can remain in place during application rollback.
+Any later privilege removal should use a separately reviewed migration.

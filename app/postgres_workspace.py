@@ -305,6 +305,13 @@ def _case_document_read_provider():
     return adapter()
 
 
+def _assessment_read_provider():
+    """Select manager-backed assessment reads only when enabled."""
+    if os.environ.get("IMMIGRATION_PG_MANAGER_ASSESSMENT_READS_ENABLED") == "1":
+        return manager_provider()
+    return adapter()
+
+
 def _tenant(identity):
     return validated_tenant_id(identity['tenant_id'])
 
@@ -568,8 +575,14 @@ def list_postgres_assessments(
     case_id: str,
     identity=Depends(require_identity),
 ):
-    with adapter().tenant_transaction(_tenant(identity)) as conn:
-        case = _visible_case(conn, case_id, identity)
+    manager_reads = (
+        os.environ.get("IMMIGRATION_PG_MANAGER_ASSESSMENT_READS_ENABLED") == "1"
+    )
+    with _assessment_read_provider().tenant_transaction(_tenant(identity)) as conn:
+        if manager_reads:
+            case = _visible_case_for_read(conn, case_id, identity)
+        else:
+            case = _visible_case(conn, case_id, identity)
 
         profile = ApplicantProfile.model_validate(case[4])
         fsw = FSWDetails.model_validate(case[5])
