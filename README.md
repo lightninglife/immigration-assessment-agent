@@ -2252,3 +2252,39 @@ Scope limitations:
   system crashes, or every possible interruption during shutdown.
 - The PostgreSQL manager remains an opt-in laboratory capability,
   not a production-readiness certification.
+
+### Sprint 24A — HTTP and PostgreSQL tenant-isolation verification
+
+Sprint 24A adds regression and live integration tests for the
+PostgreSQL pilot's tenant-isolation boundaries.
+
+**HTTP regression coverage**
+- Authenticated session tenant context takes precedence over
+  client-supplied `tenant_id` query parameters.
+- Missing or invalid bearer tokens are rejected before database access.
+- Foreign-case denial propagates through case and related-resource routes.
+- A simulated tenant-aware database verifies the application's handling
+  of inaccessible case records.
+
+**Live PostgreSQL manager coverage**
+- Tenant-specific PostgreSQL logins retrieve only their own case records.
+- Changing the legacy `app.tenant_id` setting does not change visibility
+  under the database-authenticated manager.
+- Unknown tenants are rejected.
+- Sensitive case columns are not accessible to the manager reader.
+- INSERT, UPDATE, and DELETE privileges are unavailable to manager logins.
+- UPDATE attempts against both own-tenant and foreign-tenant cases fail.
+
+**Security limitations**
+- The manager-backed implementation currently covers optional case
+  listing, not every PostgreSQL workspace operation.
+- Existing live HTTP manager tests override authentication dependencies;
+  they do not establish complete login-to-database integration.
+- Legacy PostgreSQL pilot routes still rely on a mutable database tenant
+  context controlled by the trusted application.
+- The new live write tests verify database privilege restrictions,
+  not write-specific RLS filtering.
+- The HTTP tenant-aware fake is not a substitute for live RLS testing.
+
+All live tests use fictional data and require explicit opt-in.
+No production database or paid infrastructure is required.
