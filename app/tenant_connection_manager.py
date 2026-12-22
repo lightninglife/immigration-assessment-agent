@@ -51,6 +51,7 @@ class TenantConnectionManager:
         self._closed_pools = set()
         self._failed_pool_closures = {}
         self._closed = False
+        self._shutdown_failed = False
         self._condition = Condition(RLock())
         self._closing = False
 
@@ -434,6 +435,11 @@ class TenantConnectionManager:
             if self._closing:
                 while not self._closed:
                     self._condition.wait()
+                if self._shutdown_failed:
+                    raise RuntimeError(
+                        "Connection manager shutdown previously failed; "
+                        "cleanup completion is unverified"
+                    )
                 return
 
             self._closing = True
@@ -486,23 +492,29 @@ class TenantConnectionManager:
                         }
 
                         self._condition.notify_all()
+        except BaseException:
+            with self._condition:
+                self._shutdown_failed = True
+            raise
         finally:
             with self._condition:
+                uncertain_validation_cleanup = bool(
+                    self._uncertain_validation_connections
+                )
+
+                if uncertain_validation_cleanup:
+                    errors.append(
+                        RuntimeError(
+                            "Credential validation connection cleanup "
+                            "is unverified"
+                        )
+                    )
+
+                self._shutdown_failed = (
+                    self._shutdown_failed or bool(errors)
+                )
                 self._closed = True
                 self._condition.notify_all()
-
-        with self._condition:
-            uncertain_validation_cleanup = bool(
-                self._uncertain_validation_connections
-            )
-
-            if uncertain_validation_cleanup:
-                errors.append(
-                    RuntimeError(
-                        "Credential validation connection cleanup "
-                        "is unverified"
-                    )
-                )
 
         if errors:
             message = (

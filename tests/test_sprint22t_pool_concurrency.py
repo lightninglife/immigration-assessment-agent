@@ -313,10 +313,15 @@ def test_shutdown_failure_releases_waiters():
                 RuntimeError,
             )
 
-            second.result(timeout=5)
+            with pytest.raises(
+                RuntimeError,
+                match="shutdown previously failed",
+            ):
+                second.result(timeout=5)
 
-    assert second_finished.is_set()
+    assert not second_finished.is_set()
     assert manager._closed
+    assert manager._shutdown_failed
 
 
 def test_shutdown_attempts_all_pools_after_failure():
