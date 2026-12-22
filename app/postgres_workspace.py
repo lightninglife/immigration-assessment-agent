@@ -35,6 +35,25 @@ def adapter():
     pool = ConnectionPool(conninfo=url, min_size=1, max_size=5, kwargs={'autocommit': False})
     return PostgresRLSAdapter(pool)
 
+def manager_provider():
+    """Return the explicitly configured tenant connection manager.
+
+    Sprint 23A deliberately does not auto-create tenant-specific
+    database credentials from the legacy shared PostgreSQL URL.
+    A configured provider must be supplied before enabling this path.
+    """
+    raise RuntimeError(
+        "PostgreSQL tenant manager provider is not configured"
+    )
+
+
+def _case_list_provider():
+    """Select the read-only case-list transaction provider."""
+    if os.environ.get("IMMIGRATION_PG_MANAGER_LIST_ENABLED") == "1":
+        return manager_provider()
+    return adapter()
+
+
 def _tenant(identity):
     return validated_tenant_id(identity['tenant_id'])
 
@@ -60,7 +79,7 @@ def create_case(body: CaseInput, identity=Depends(require_identity)):
 
 @router.get('/cases')
 def list_cases(limit: int=Query(50,ge=1,le=100), offset: int=Query(0,ge=0), identity=Depends(require_identity)):
-    with adapter().tenant_transaction(_tenant(identity)) as conn:
+    with _case_list_provider().tenant_transaction(_tenant(identity)) as conn:
         rows = conn.execute('''SELECT id,applicant_id,version,created_at,updated_at
             FROM tenant_app.cases WHERE (%s = 'admin' OR owner_id=%s)
             ORDER BY created_at DESC,id LIMIT %s OFFSET %s''',

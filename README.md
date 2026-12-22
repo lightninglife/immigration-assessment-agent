@@ -2091,3 +2091,14 @@ See `docs/sprint22z_connection_budget_observability.md`.
 This remains a fictional-data laboratory prototype.
 FastAPI integration and production readiness are outside
 the scope of Sprint 22.
+
+### Sprint 23A — PostgreSQL manager integration boundary
+
+An opt-in transaction-provider selector is available for the
+authenticated PostgreSQL pilot case-list route.
+
+The existing PostgreSQL adapter remains the default. Manager-backed
+access is intentionally unconfigured and fails closed.
+
+See [Sprint 23A integration architecture](docs/sprint23a_integration_architecture.md)
+for security boundaries, test results, and remaining work.
