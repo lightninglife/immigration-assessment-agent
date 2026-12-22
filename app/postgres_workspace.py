@@ -36,15 +36,129 @@ def adapter():
     return PostgresRLSAdapter(pool)
 
 def manager_provider():
-    """Return the explicitly configured tenant connection manager.
+    """Return the fixed, explicitly configured tenant manager."""
+    from pathlib import Path
 
-    Sprint 23A deliberately does not auto-create tenant-specific
-    database credentials from the legacy shared PostgreSQL URL.
-    A configured provider must be supplied before enabling this path.
-    """
-    raise RuntimeError(
-        "PostgreSQL tenant manager provider is not configured"
+    config_path = os.environ.get(
+        "IMMIGRATION_PG_MANAGER_CREDENTIALS_FILE"
     )
+
+    if not config_path:
+        raise RuntimeError(
+            "PostgreSQL tenant manager provider is not configured"
+        )
+
+    resolved = str(Path(config_path).resolve())
+
+    with _manager_lock:
+        if _manager_config_path[0] is not None:
+            if _manager_config_path[0] != resolved:
+                raise RuntimeError(
+                    "PostgreSQL manager configuration path changed; "
+                    "application restart required"
+                )
+
+        manager = _configured_manager(resolved)
+        _manager_config_path[0] = resolved
+        _manager_instance[0] = manager
+        return manager
+
+
+from threading import RLock
+
+_manager_lock = RLock()
+_manager_config_path = [None]
+_manager_instance = [None]
+
+
+@lru_cache(maxsize=1)
+def _configured_manager(config_path):
+    """Load one explicit credential mapping and reuse its pools."""
+    import json
+    import stat
+    from pathlib import Path
+
+    from .tenant_connection_manager import TenantConnectionManager
+
+    path = Path(config_path)
+
+    try:
+        info = path.stat()
+
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError(
+                "PostgreSQL manager configuration must be a regular file"
+            )
+
+        if info.st_mode & 0o077:
+            raise RuntimeError(
+                "PostgreSQL manager configuration permissions are unsafe"
+            )
+
+        credentials = json.loads(path.read_text())
+
+        if not isinstance(credentials, dict) or not credentials:
+            raise ValueError(
+                "PostgreSQL manager credentials must be a nonempty mapping"
+            )
+
+        required = {"host", "port", "dbname", "user", "password"}
+
+        for tenant_id, config in credentials.items():
+            validated_tenant_id(tenant_id)
+
+            if not isinstance(config, dict):
+                raise ValueError(
+                    "PostgreSQL manager credentials contain invalid entries"
+                )
+
+            if not required.issubset(config):
+                raise ValueError(
+                    "PostgreSQL manager credentials are incomplete"
+                )
+
+            if any(
+                not isinstance(config[key], str) or not config[key]
+                for key in ("host", "dbname", "user", "password")
+            ):
+                raise ValueError(
+                    "PostgreSQL manager credentials contain invalid values"
+                )
+
+            if (
+                not isinstance(config["port"], int)
+                or isinstance(config["port"], bool)
+                or not 1 <= config["port"] <= 65535
+            ):
+                raise ValueError(
+                    "PostgreSQL manager configuration has invalid port"
+                )
+
+        return TenantConnectionManager(
+            credentials,
+            max_size=1,
+            max_tenant_pools=len(credentials),
+            max_connections=len(credentials),
+        )
+
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            "PostgreSQL manager configuration could not be loaded"
+        ) from exc
+
+
+def shutdown_manager_provider():
+    """Close the manager and clear cached configuration state."""
+    with _manager_lock:
+        manager = _manager_instance[0]
+
+        try:
+            if manager is not None:
+                manager.close()
+        finally:
+            _manager_instance[0] = None
+            _manager_config_path[0] = None
+            _configured_manager.cache_clear()
 
 
 def _case_list_provider():

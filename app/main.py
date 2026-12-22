@@ -2,11 +2,25 @@ import os
 if os.getenv('IMMIGRATION_ENV', 'development').lower() != 'development':
     raise RuntimeError('Production deployment is intentionally blocked until security review and deployment controls are complete')
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
+from starlette.concurrency import run_in_threadpool
+
+
+@asynccontextmanager
+async def lifespan(app):
+    try:
+        yield
+    finally:
+        if os.getenv("IMMIGRATION_PG_PILOT_ENABLED") == "1":
+            from .postgres_workspace import shutdown_manager_provider
+            await run_in_threadpool(shutdown_manager_provider)
+
 from .models import ApplicantProfile, IntakeResponse
 from .intake import next_questions
 
-app = FastAPI(title='Canadian Immigration Assessment Agent', version='0.1.0', description='Prototype intake API for authorized professional review. No immigration advice or eligibility determinations.')
+app = FastAPI(lifespan=lifespan, title='Canadian Immigration Assessment Agent', version='0.1.0', description='Prototype intake API for authorized professional review. No immigration advice or eligibility determinations.')
 
 @app.get('/health')
 def health():
