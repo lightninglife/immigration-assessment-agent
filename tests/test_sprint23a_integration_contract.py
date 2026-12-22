@@ -170,6 +170,10 @@ def test_manager_failure_does_not_fallback_to_legacy(monkeypatch):
 
 
 def test_manager_opt_in_without_configuration_fails_closed(monkeypatch):
+    monkeypatch.delenv(
+        "IMMIGRATION_PG_MANAGER_CREDENTIALS_FILE",
+        raising=False,
+    )
     monkeypatch.setenv(
         "IMMIGRATION_PG_MANAGER_LIST_ENABLED", "1"
     )
