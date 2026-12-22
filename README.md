@@ -2102,3 +2102,47 @@ access is intentionally unconfigured and fails closed.
 
 See [Sprint 23A integration architecture](docs/sprint23a_integration_architecture.md)
 for security boundaries, test results, and remaining work.
+
+### Sprint 23B — Tenant-scoped PostgreSQL case listing (completed)
+
+Sprint 23B integrates tenant-specific PostgreSQL connections into the
+authenticated PostgreSQL pilot case-list endpoint.
+
+**Implemented capabilities:**
+
+- Explicit opt-in through `IMMIGRATION_PG_MANAGER_LIST_ENABLED=1`.
+- Tenant-specific credentials configured through `IMMIGRATION_PG_MANAGER_CREDENTIALS_FILE`.
+- Database-authenticated tenant identity with PostgreSQL row-level security (RLS).
+- Tenant isolation independent of client-controlled `app.tenant_id` settings.
+- Column-level SELECT privileges restricted to six required case-list fields.
+- FastAPI lifespan cleanup and configuration validation.
+- Fail-closed behavior for missing or invalid manager configuration.
+- Live PostgreSQL isolation, authorization, and HTTP integration tests.
+- Existing shared PostgreSQL adapter retained for other pilot endpoints.
+
+**Database migrations:**
+
+- `postgres/013_manager_case_list_rls.sql`
+- `postgres/014_manager_reader_least_privilege.sql`
+
+Both migrations are required for the intended Sprint 23B permission model.
+
+**Validation results:**
+
+- Full regression suite: **465 passed, 49 skipped**.
+- Combined Sprint 23B integration suite: **29 passed**.
+- GitGuardian security check: **passed**.
+
+**Status:** Completed December 22, 2026.
+
+Merged through [PR #74](https://github.com/lightninglife/immigration-assessment-agent/pull/74).
+
+**Remaining limitations:**
+
+This implementation is intended for a fictional-data PostgreSQL laboratory.
+Manager-backed case listing remains explicitly opt-in, and production
+deployment remains blocked pending further security review.
+
+Credential-file race protection, symlink hardening, and failed-pool-close
+recovery remain future work.
+
