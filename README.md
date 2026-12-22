@@ -2497,3 +2497,62 @@ than reproducing concurrent transaction races.
 
 Disabling the manager assessment-write flag restores the legacy
 assessment-write path.
+
+### Sprint 24E — PostgreSQL assessment concurrency validation (completed)
+
+Sprint 24E adds live PostgreSQL concurrency regression tests for
+manager-backed assessment persistence introduced in Sprint 24D.
+
+The tests use real PostgreSQL transactions and row-level locks rather
+than simulated database conflicts.
+
+#### Concurrency scenarios
+
+- **Case-lock rollback:** An assessment write waits for a competing
+  transaction holding the case row lock. After that transaction rolls
+  back, assessment persistence succeeds.
+- **Committed version change:** A competing transaction increments
+  the case version and commits while an assessment write is waiting.
+  The waiting assessment rejects the stale version.
+- **Committed consent withdrawal:** A competing transaction withdraws
+  consent and commits while an assessment write is waiting.
+  The waiting assessment is rejected, and the consent-withdrawal
+  audit event is verified.
+
+#### Test implementation
+
+- Test file: `tests/test_sprint24e_concurrency_live.py`.
+- Uses real PostgreSQL row locks and concurrent transactions.
+- Confirms assessment writers reach a database lock wait.
+- Verifies rejected assessments are not persisted.
+- Uses fictional applicant records and a disposable PostgreSQL lab.
+- Cleans up temporary cases, assessments, and consent audit events.
+- Live tests remain opt-in through
+  `IMMIGRATION_PG_23B_LIVE_TESTS=1`.
+
+#### Validation
+
+- 3 PostgreSQL concurrency tests passed.
+- 10 consecutive successful runs: 30 passing test executions.
+- Full regression suite: **581 passed, 40 skipped, 2 warnings**.
+- No application code or database schema changes.
+
+#### Security and limitations
+
+Manager-backed assessment persistence continues to use authenticated
+PostgreSQL tenant identity and row-level security.
+
+The consent-withdrawal audit workflow still relies on the legacy
+`app.tenant_id` transaction setting. Sprint 24E explicitly supplies
+this setting in its privileged test transaction to exercise the
+existing audit trigger.
+
+These tests validate database-level concurrency behavior. They do
+not establish complete end-to-end HTTP concurrency coverage or
+production readiness.
+
+#### Merge
+
+- Pull request: https://github.com/lightninglife/immigration-assessment-agent/pull/84
+- Merge commit: `c4fe1a1`.
+- Merged: December 22, 2026.
