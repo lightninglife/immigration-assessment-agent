@@ -72,6 +72,12 @@ def test_shutdown_failure_clears_cached_state(monkeypatch):
 
     postgres_workspace.shutdown_manager_provider()
 
+    monkeypatch.setattr(
+        postgres_workspace,
+        "_manager_shutdown_failed",
+        [False],
+    )
+
     monkeypatch.setitem(
         postgres_workspace.__dict__,
         "_manager_instance",
@@ -90,5 +96,6 @@ def test_shutdown_failure_clears_cached_state(monkeypatch):
     ):
         postgres_workspace.shutdown_manager_provider()
 
-    assert postgres_workspace._manager_instance[0] is None
-    assert postgres_workspace._manager_config_path[0] is None
+    assert postgres_workspace._manager_instance[0] is failing
+    assert postgres_workspace._manager_config_path[0] is not None
+    assert postgres_workspace._manager_shutdown_failed[0] is True

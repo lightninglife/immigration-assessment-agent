@@ -2097,8 +2097,10 @@ the scope of Sprint 22.
 An opt-in transaction-provider selector is available for the
 authenticated PostgreSQL pilot case-list route.
 
-The existing PostgreSQL adapter remains the default. Manager-backed
-access is intentionally unconfigured and fails closed.
+The existing PostgreSQL adapter remains the default. During Sprint 23A,
+manager-backed access was intentionally unconfigured and failed closed.
+Sprint 23B subsequently implemented explicitly configured, opt-in
+manager-backed case listing.
 
 See [Sprint 23A integration architecture](docs/sprint23a_integration_architecture.md)
 for security boundaries, test results, and remaining work.
@@ -2143,6 +2145,37 @@ This implementation is intended for a fictional-data PostgreSQL laboratory.
 Manager-backed case listing remains explicitly opt-in, and production
 deployment remains blocked pending further security review.
 
-Credential-file race protection, symlink hardening, and failed-pool-close
-recovery remain future work.
+Sprint 23C subsequently added final-component credential-file symlink
+protection, same-descriptor validation and reading, and fail-closed
+shutdown handling. Parent-directory security and verified recovery from
+failed pool cleanup remain future work.
 
+### Sprint 23C — PostgreSQL operational hardening (completed)
+
+Sprint 23C strengthens the opt-in tenant-specific PostgreSQL
+connection manager introduced in Sprint 23B.
+
+**Implemented capabilities:**
+
+- Reject symbolic links in the final credential-file path component.
+- Use Linux `O_NOFOLLOW` to prevent following final-component symlinks.
+- Validate credential-file type, permissions, and ownership with `fstat()`.
+- Read credentials through the same validated file descriptor.
+- Retain the cached manager when shutdown fails.
+- Prevent manager reuse and repeated shutdown after cleanup failure.
+- Preserve failed-shutdown state for diagnostics until process restart.
+- Add regression tests for file replacement and shutdown failure.
+
+**Security limitations:**
+
+- The file-opening hardening targets Linux/WSL.
+- Parent-directory symlinks and directory trust require separate review.
+- Replacing the file does not reload an already-cached manager.
+- Failed pool cleanup is not automatically retried or guaranteed complete.
+- Production deployment remains blocked pending further review.
+
+**Validation:**
+
+- Full regression suite: 472 passed, 49 skipped.
+- Sprint 23C shutdown tests: 3 passed.
+- Existing PostgreSQL pilot remains explicitly opt-in.

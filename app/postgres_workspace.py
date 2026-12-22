@@ -48,18 +48,24 @@ def manager_provider():
             "PostgreSQL tenant manager provider is not configured"
         )
 
-    resolved = str(Path(config_path).resolve())
+    configured_path = str(Path(config_path).absolute())
 
     with _manager_lock:
+        if _manager_shutdown_failed[0]:
+            raise RuntimeError(
+                "PostgreSQL manager shutdown failed; "
+                "manual recovery and application restart required"
+            )
+
         if _manager_config_path[0] is not None:
-            if _manager_config_path[0] != resolved:
+            if _manager_config_path[0] != configured_path:
                 raise RuntimeError(
                     "PostgreSQL manager configuration path changed; "
                     "application restart required"
                 )
 
-        manager = _configured_manager(resolved)
-        _manager_config_path[0] = resolved
+        manager = _configured_manager(configured_path)
+        _manager_config_path[0] = configured_path
         _manager_instance[0] = manager
         return manager
 
@@ -69,33 +75,57 @@ from threading import RLock
 _manager_lock = RLock()
 _manager_config_path = [None]
 _manager_instance = [None]
+_manager_shutdown_failed = [False]
 
 
 @lru_cache(maxsize=1)
 def _configured_manager(config_path):
     """Load one explicit credential mapping and reuse its pools."""
+    import errno
     import json
+    import os
     import stat
-    from pathlib import Path
 
     from .tenant_connection_manager import TenantConnectionManager
 
-    path = Path(config_path)
-
     try:
-        info = path.stat()
-
-        if not stat.S_ISREG(info.st_mode):
+        if not hasattr(os, "O_NOFOLLOW"):
             raise RuntimeError(
-                "PostgreSQL manager configuration must be a regular file"
+                "Secure credential-file opening is not supported"
             )
 
-        if info.st_mode & 0o077:
-            raise RuntimeError(
-                "PostgreSQL manager configuration permissions are unsafe"
-            )
+        flags = os.O_RDONLY | os.O_NOFOLLOW
+        if hasattr(os, "O_CLOEXEC"):
+            flags |= os.O_CLOEXEC
 
-        credentials = json.loads(path.read_text())
+        try:
+            fd = os.open(config_path, flags)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise RuntimeError(
+                    "PostgreSQL manager credentials symlink rejected"
+                ) from exc
+            raise
+
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            info = os.fstat(handle.fileno())
+
+            if not stat.S_ISREG(info.st_mode):
+                raise RuntimeError(
+                    "PostgreSQL manager configuration must be a regular file"
+                )
+
+            if info.st_mode & 0o077:
+                raise RuntimeError(
+                    "PostgreSQL manager configuration permissions are unsafe"
+                )
+
+            if info.st_uid != os.geteuid():
+                raise RuntimeError(
+                    "PostgreSQL manager configuration owner is unsafe"
+                )
+
+            credentials = json.load(handle)
 
         if not isinstance(credentials, dict) or not credentials:
             raise ValueError(
@@ -148,17 +178,26 @@ def _configured_manager(config_path):
 
 
 def shutdown_manager_provider():
-    """Close the manager and clear cached configuration state."""
+    """Close manager, retaining failed cleanup state for diagnostics."""
     with _manager_lock:
+        if _manager_shutdown_failed[0]:
+            raise RuntimeError(
+                "PostgreSQL manager shutdown previously failed; "
+                "manual recovery and application restart required"
+            )
+
         manager = _manager_instance[0]
 
-        try:
-            if manager is not None:
+        if manager is not None:
+            try:
                 manager.close()
-        finally:
-            _manager_instance[0] = None
-            _manager_config_path[0] = None
-            _configured_manager.cache_clear()
+            except BaseException:
+                _manager_shutdown_failed[0] = True
+                raise
+
+        _manager_instance[0] = None
+        _manager_config_path[0] = None
+        _configured_manager.cache_clear()
 
 
 def _case_list_provider():
