@@ -2556,3 +2556,37 @@ production readiness.
 - Pull request: https://github.com/lightninglife/immigration-assessment-agent/pull/84
 - Merge commit: `c4fe1a1`.
 - Merged: December 22, 2026.
+
+## Sprint 24F — Opt-in Local Ollama Integration
+
+**Status:** Completed and merged (PR #86).
+
+Sprint 24F introduces an opt-in local AI inference pilot using Ollama and Qwen3.
+
+### Implementation
+
+- Added `LocalOllamaProvider` using the local Ollama HTTP API (`127.0.0.1:11434`).
+- Added support for `IMMIGRATION_AI_PROVIDER=local_ollama`.
+- Preserved `local_safe` as the default provider.
+- Restricted AI inputs to structured, privacy-bounded assessment payloads.
+- Kept external AI inference disabled.
+- Added structured response validation and controlled HTTP 503 failure handling.
+- Preserved deterministic CEC and FSW screening explanations.
+- Kept professional-review creation deterministic, without invoking Ollama inside PostgreSQL transactions.
+- Replaced model-generated summaries and follow-up questions with deterministic professional-facing text to prevent unsupported immigration claims.
+
+### Verification
+
+- Local Ollama inference tested successfully with `qwen3:8b`.
+- Focused provider and workflow regression tests passed.
+- Full regression suite: **518 passed, 111 skipped**, with two dependency deprecation warnings.
+- No database migrations or additional paid services required.
+
+### Limitations
+
+This is a local AI connectivity and structured-output pilot, not a production-ready AI-authored immigration explanation system. User-visible screening narratives remain deterministic and require licensed professional review.
+
+**Merged:** PR #86 — https://github.com/lightninglife/immigration-assessment-agent/pull/86
+
+---
+
