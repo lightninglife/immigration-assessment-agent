@@ -2288,3 +2288,78 @@ PostgreSQL pilot's tenant-isolation boundaries.
 
 All live tests use fictional data and require explicit opt-in.
 No production database or paid infrastructure is required.
+
+### Sprint 24B — Secure manager-backed case and document reads
+
+Sprint 24B extends the opt-in PostgreSQL tenant connection manager
+beyond case listing to three authenticated, read-only endpoints:
+
+- `GET /v1/postgres-pilot/cases/{case_id}`
+- `GET /v1/postgres-pilot/cases/{case_id}/documents`
+- `GET /v1/postgres-pilot/cases/{case_id}/document-readiness`
+
+**Configuration**
+
+- `IMMIGRATION_PG_PILOT_ENABLED=1` enables the PostgreSQL pilot routes
+  when configured before application import.
+- `IMMIGRATION_PG_MANAGER_READS_ENABLED=1` opts the three endpoints
+  into the tenant-specific connection manager.
+- `IMMIGRATION_PG_MANAGER_CREDENTIALS_FILE` supplies the existing
+  secure manager credential-file configuration.
+- `IMMIGRATION_PG_MANAGER_LIST_ENABLED=1` independently enables
+  manager-backed case listing.
+
+When manager-backed reads are disabled, the three endpoints retain
+their legacy adapter behavior. When enabled, missing or invalid manager
+configuration fails closed rather than falling back to the legacy adapter.
+
+**Database migration**
+
+`postgres/015_manager_case_document_reads.sql`
+
+Requires migrations 001 through 014. The migration:
+
+- Grants the manager reader SELECT access to `profile_json` and
+  `fsw_json` in addition to previously approved case-list fields.
+- Grants SELECT access to approved document metadata columns.
+- Applies document SELECT row-level security using the
+  database-authenticated tenant identity.
+- Enables and forces RLS on the document table.
+- Does not grant document or case write privileges.
+
+The migration must be reviewed and applied explicitly in the
+disposable fictional PostgreSQL laboratory before enabling the feature.
+
+**Authorization and isolation**
+
+- Case visibility remains restricted by tenant and case ownership.
+- Administrators can access cases within their own tenant.
+- Reviewers cannot access unowned cases.
+- Cross-tenant case and document requests are rejected.
+- Anonymous requests are rejected before accessing case data.
+- Manager failures do not trigger a legacy-adapter fallback.
+- Existing PostgreSQL write endpoints remain on the legacy adapter.
+
+**Verification**
+
+- Live PostgreSQL manager, RLS, and least-privilege tests.
+- Live HTTP case-detail, document-list, and readiness tests.
+- Cross-tenant and case-ownership denial tests.
+- Anonymous-access and manager-failure tests.
+- Feature-flag independence and migration contract tests.
+- Full regression: **543 passed, 40 skipped, 0 failed**.
+- Two dependency deprecation warnings.
+
+**Security limitations**
+
+- Validation uses fictional applicant data and disposable local PostgreSQL.
+- Authentication dependency overrides in selected HTTP tests do not
+  establish complete production login-to-database integration.
+- Manager-backed reads are opt-in; other workspace operations may
+  continue using the legacy adapter and its trusted tenant context.
+- Manager failure tests establish no legacy fallback, not a finalized
+  production HTTP error-handling policy.
+- Production deployment remains blocked pending security,
+  configuration, operational, and privacy review.
+
+Implementation: [PR #80](https://github.com/lightninglife/immigration-assessment-agent/pull/80).
