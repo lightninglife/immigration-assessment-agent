@@ -21,7 +21,7 @@ BoundedQuestion = Annotated[
 class ExplanationDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider: Literal["local_mock"] = "local_mock"
+    provider: Literal["local_mock", "local_ollama"] = "local_mock"
     summary: str = Field(min_length=1, max_length=1000)
     program_explanations: dict[
         Literal["CEC", "FSW"], BoundedExplanation

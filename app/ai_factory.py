@@ -18,4 +18,8 @@ def get_ai_provider(
     if config.provider == "local_safe":
         return LocalSafeProvider()
 
+    if config.provider == "local_ollama":
+        from .ai_ollama_provider import LocalOllamaProvider
+        return LocalOllamaProvider()
+
     raise RuntimeError("Unsupported AI provider")

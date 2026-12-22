@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict
 class AIConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    provider: Literal["local_safe"] = "local_safe"
+    provider: Literal["local_safe", "local_ollama"] = "local_safe"
     external_inference_enabled: Literal[False] = False
 
 
