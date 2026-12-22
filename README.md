@@ -2179,3 +2179,44 @@ connection manager introduced in Sprint 23B.
 - Full regression suite: 472 passed, 49 skipped.
 - Sprint 23C shutdown tests: 3 passed.
 - Existing PostgreSQL pilot remains explicitly opt-in.
+
+### Sprint 23D — PostgreSQL credential directory security and lifecycle verification
+
+Sprint 23D extends the opt-in PostgreSQL tenant manager's credential
+loading protections and adds concurrent lifecycle regression tests.
+
+**Implemented capabilities:**
+
+- Require absolute, canonical credential paths without empty, `.` or `..` components.
+- Reject symbolic links in parent directories using descriptor-relative traversal.
+- Open each path component with Linux `O_NOFOLLOW` and `O_DIRECTORY`.
+- Validate parent-directory ownership and permissions using `fstat()`.
+- Reject group- or world-writable parent directories except root-owned
+  directories with mode `01777`.
+- Retain Sprint 23C credential-file ownership, permission and type checks.
+- Close opened directory descriptors through `ExitStack`.
+- Verify concurrent provider initialization reuses one manager.
+- Verify provider initialization and shutdown synchronization.
+
+**Security and operational limitations:**
+
+- This implementation targets Linux/WSL and requires supported POSIX flags.
+- Root-owned `01777` directories are permitted by policy; this does not
+  establish that every such directory is appropriate for secrets.
+- WSL-mounted filesystem permissions may not fully represent Windows ACLs.
+- Existing manager instances do not automatically reload changed credentials.
+- Provider-level locking tests do not establish safety for every in-flight
+  database operation during shutdown.
+- Failed connection-pool cleanup still requires manual recovery and restart.
+- Production deployment remains blocked pending further security review.
+- Only fictional credentials and applicant data are permitted in this pilot.
+
+**Validation:**
+
+- Sprint 23D directory security tests: 6 passed.
+- Sprint 23D provider concurrency tests: 2 passed.
+- Combined lifecycle/security regression tests: 14 passed.
+- Full regression suite: 480 passed, 49 skipped, 2 dependency warnings.
+- PostgreSQL manager-backed case listing remains explicitly opt-in.
+
+**Status:** Implementation verified locally; PR pending.

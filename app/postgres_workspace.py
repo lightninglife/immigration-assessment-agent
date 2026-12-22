@@ -48,7 +48,23 @@ def manager_provider():
             "PostgreSQL tenant manager provider is not configured"
         )
 
-    configured_path = str(Path(config_path).absolute())
+    if not os.path.isabs(config_path):
+        raise RuntimeError(
+            "PostgreSQL manager credential path must be absolute"
+        )
+
+    components = config_path.split(os.sep)[1:]
+
+    if not components or any(
+        component in ("", ".", "..")
+        for component in components
+    ):
+        raise RuntimeError(
+            "PostgreSQL manager credential path is noncanonical; "
+            "directory traversal is not permitted"
+        )
+
+    configured_path = config_path
 
     with _manager_lock:
         if _manager_shutdown_failed[0]:
@@ -85,47 +101,121 @@ def _configured_manager(config_path):
     import json
     import os
     import stat
+    from contextlib import ExitStack
 
     from .tenant_connection_manager import TenantConnectionManager
 
     try:
-        if not hasattr(os, "O_NOFOLLOW"):
+        if not all(
+            hasattr(os, flag)
+            for flag in ("O_NOFOLLOW", "O_DIRECTORY", "O_CLOEXEC")
+        ):
             raise RuntimeError(
                 "Secure credential-file opening is not supported"
             )
 
-        flags = os.O_RDONLY | os.O_NOFOLLOW
-        if hasattr(os, "O_CLOEXEC"):
-            flags |= os.O_CLOEXEC
+        if not os.path.isabs(config_path):
+            raise RuntimeError(
+                "PostgreSQL manager credential path must be absolute"
+            )
 
-        try:
-            fd = os.open(config_path, flags)
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise RuntimeError(
-                    "PostgreSQL manager credentials symlink rejected"
-                ) from exc
-            raise
+        components = config_path.split(os.sep)[1:]
 
-        with os.fdopen(fd, "r", encoding="utf-8") as handle:
-            info = os.fstat(handle.fileno())
+        if any(
+            component in ("", ".", "..")
+            for component in components
+        ):
+            raise RuntimeError(
+                "PostgreSQL manager credential path is noncanonical; "
+                "directory traversal is not permitted"
+            )
 
-            if not stat.S_ISREG(info.st_mode):
-                raise RuntimeError(
-                    "PostgreSQL manager configuration must be a regular file"
+        if not components or not components[-1]:
+            raise RuntimeError(
+                "PostgreSQL manager credential path is invalid"
+            )
+
+        directory_flags = (
+            os.O_RDONLY | os.O_DIRECTORY |
+            os.O_NOFOLLOW | os.O_CLOEXEC
+        )
+        file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+        with ExitStack() as stack:
+            directory_fd = os.open(os.sep, directory_flags)
+            stack.callback(os.close, directory_fd)
+
+            for component in components[:-1]:
+                try:
+                    next_fd = os.open(
+                        component,
+                        directory_flags,
+                        dir_fd=directory_fd,
+                    )
+                except OSError as exc:
+                    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                        raise RuntimeError(
+                            "PostgreSQL manager credential path "
+                            "contains a symlink or non-directory parent"
+                        ) from exc
+                    raise
+
+                stack.callback(os.close, next_fd)
+
+                directory_info = os.fstat(next_fd)
+                directory_mode = directory_info.st_mode
+                directory_owner = directory_info.st_uid
+
+                trusted_owner = directory_owner in (0, os.geteuid())
+                writable_by_others = bool(directory_mode & 0o022)
+                trusted_sticky_directory = (
+                    directory_owner == 0
+                    and stat.S_IMODE(directory_mode) == 0o1777
                 )
 
-            if info.st_mode & 0o077:
-                raise RuntimeError(
-                    "PostgreSQL manager configuration permissions are unsafe"
-                )
+                if not trusted_owner or (
+                    writable_by_others
+                    and not trusted_sticky_directory
+                ):
+                    raise RuntimeError(
+                        "PostgreSQL manager credential directory permissions "
+                        "or ownership are unsafe"
+                    )
 
-            if info.st_uid != os.geteuid():
-                raise RuntimeError(
-                    "PostgreSQL manager configuration owner is unsafe"
-                )
+                directory_fd = next_fd
 
-            credentials = json.load(handle)
+            try:
+                fd = os.open(
+                    components[-1],
+                    file_flags,
+                    dir_fd=directory_fd,
+                )
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise RuntimeError(
+                        "PostgreSQL manager credentials symlink rejected"
+                    ) from exc
+                raise
+
+            with os.fdopen(fd, "r", encoding="utf-8") as handle:
+                info = os.fstat(handle.fileno())
+
+                if not stat.S_ISREG(info.st_mode):
+                    raise RuntimeError(
+                        "PostgreSQL manager configuration must be a regular file"
+                    )
+
+                if info.st_mode & 0o077:
+                    raise RuntimeError(
+                        "PostgreSQL manager configuration permissions are unsafe"
+                    )
+
+                if info.st_uid != os.geteuid():
+                    raise RuntimeError(
+                        "PostgreSQL manager configuration owner is unsafe"
+                    )
+
+                credentials = json.load(handle)
 
         if not isinstance(credentials, dict) or not credentials:
             raise ValueError(
