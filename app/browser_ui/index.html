@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Immigration Assessment Workspace</title>
+  <link rel="stylesheet" href="/workspace-ui/style.css">
+  <script src="/workspace-ui/app.js" defer></script>
+  <script src="/workspace-ui/assessments.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Canadian Immigration Assessment Workspace</h1>
+    <p>Local prototype · Fictional applicant data only</p>
+  </header>
+
+  <main>
+    <p id="message" role="status" aria-live="polite"></p>
+
+    <section id="login-panel" class="panel">
+      <h2>Professional sign-in</h2>
+      <form id="login-form">
+        <label for="username">Username</label>
+        <input id="username" autocomplete="username" required>
+
+        <label for="password">Password</label>
+        <input id="password" type="password"
+               autocomplete="current-password" required>
+
+        <button type="submit">Sign in</button>
+      </form>
+    </section>
+
+    <section id="workspace" class="panel" hidden>
+      <h2>Professional workspace</h2>
+      <p id="identity"></p>
+      <button id="logout" type="button">Sign out</button>
+
+      <hr>
+      <h3>Create fictional case</h3>
+      <form id="case-form">
+        <label for="applicant-id">Applicant ID</label>
+        <input id="applicant-id" required
+               placeholder="FICTIONAL-001">
+
+        <label>
+          <input id="consent" type="checkbox" required>
+          Explicit fictional processing consent confirmed
+        </label>
+
+        <p>Use fictional applicant information only.</p>
+        <button type="submit">Create case</button>
+      </form>
+
+      <hr>
+      <h3>Existing cases</h3>
+      <button id="refresh-cases" type="button">
+        Refresh cases
+      </button>
+      <div id="cases"></div>
+
+      <section id="case-detail" hidden>
+        <h3>Selected case</h3>
+        <pre id="case-json"></pre>
+        <h3>CEC / FSW screening</h3>
+        <p>Preliminary screening only. Professional review required.</p>
+        <button id="run-assessment" type="button">
+          Run assessment
+        </button>
+        <button id="refresh-assessments" type="button">
+          Refresh history
+        </button>
+        <div id="assessment-history"></div>
+
+      </section>
+
+    </section>
+  </main>
+</body>
+</html>

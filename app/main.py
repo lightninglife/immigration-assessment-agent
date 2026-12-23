@@ -67,3 +67,7 @@ async def security_headers(request, call_next):
 if os.getenv('IMMIGRATION_PG_PILOT_ENABLED') == '1':
     from .postgres_workspace import router as postgres_pilot_router
     app.include_router(postgres_pilot_router)
+
+# Sprint 24G browser workspace.
+from .browser_routes import router as browser_router
+app.include_router(browser_router)

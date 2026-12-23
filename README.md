@@ -2590,3 +2590,27 @@ This is a local AI connectivity and structured-output pilot, not a production-re
 
 ---
 
+### Sprint 24G: Local browser workspace MVP
+
+Start FastAPI locally with:
+`uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`
+
+Open http://127.0.0.1:8000/workspace-ui
+
+Features:
+- Professional sign-in and sign-out.
+- Fictional case creation and listing.
+- CEC/FSW assessment execution and history.
+- Professional-review draft creation and retrieval.
+
+Limitations:
+- Local development only; not production-ready.
+- Fictional applicant data only.
+- Existing SQLite authentication and tenant restrictions apply.
+- Browser tokens remain in JavaScript memory.
+- No PostgreSQL or Ollama dependency.
+- Screening requires licensed professional review.
+- No full questionnaire or review transition UI yet.
+
+Browser tests:
+`python -m pytest tests/test_browser_ui.py -q`

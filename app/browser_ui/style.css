@@ -1,0 +1,120 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #182438;
+  background: #f3f6fb;
+}
+
+body { margin: 0; }
+
+header {
+  background: #17365d;
+  color: white;
+  padding: 24px 5%;
+}
+
+main {
+  max-width: 900px;
+  margin: 32px auto;
+  padding: 0 20px;
+}
+
+.panel {
+  background: white;
+  border: 1px solid #dce4ef;
+  border-radius: 12px;
+  padding: 24px;
+  margin-bottom: 20px;
+}
+
+input {
+  display: block;
+  width: 100%;
+  max-width: 400px;
+  box-sizing: border-box;
+  padding: 10px;
+  margin: 8px 0 16px;
+}
+
+button {
+  background: #205a9e;
+  color: white;
+  border: none;
+  border-radius: 6px;
+  padding: 10px 18px;
+  cursor: pointer;
+}
+
+button:disabled { opacity: .5; }
+
+[hidden] { display: none !important; }
+
+#message { min-height: 24px; }
+
+.case-item {
+  border-bottom: 1px solid #dce4ef;
+  padding: 12px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+#consent {
+  display: inline;
+  width: auto;
+  margin-right: 8px;
+}
+
+#case-detail pre {
+  background: #f3f6fb;
+  padding: 14px;
+  border-radius: 8px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.assessment-item {
+  border: 1px solid #dce4ef;
+  border-radius: 8px;
+  padding: 14px;
+  margin-top: 14px;
+}
+
+.assessment-item pre {
+  background: #f3f6fb;
+  padding: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#run-assessment {
+  margin-right: 8px;
+}
+
+.assessment-summary {
+  background: #f3f6fb;
+  border-radius: 8px;
+  padding: 14px;
+  margin: 12px 0;
+}
+
+.assessment-summary p {
+  margin: 8px 0;
+}
+
+.assessment-item details {
+  margin-top: 12px;
+}
+
+.assessment-item button {
+  margin: 8px 8px 8px 0;
+}
+
+.review-history {
+  background: #f3f6fb;
+  border-radius: 8px;
+  padding: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
